@@ -1,36 +1,30 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal
 
 rem Uso: _prod-launch.bat <nombre> <filtro-pnpm> <puerto> <url>
-rem   Levanta el servidor en produccion (next start) en una ventana minima.
-rem   Requiere haber corrido build-prod.bat antes. Helper de start-*.bat.
+rem   Detiene el servidor previo y lo levanta oculto via start-server.mjs.
+rem   Requiere haber corrido build-prod.bat o build-all-prod.bat antes.
+rem   Log: %TEMP%\bbspos-<nombre>-prod.log. Helper de start-*.bat.
 
 set "NAME=%~1"
-set "FILTER=%~2"
 set "PORT=%~3"
 set "URL=%~4"
 set "ROOT=%~dp0.."
-set "LOG=%TEMP%\bbspos-%~1-prod.log"
 
 if "%NAME%"=="" (
     echo [_prod-launch] ERROR: falta el nombre. Uso: _prod-launch.bat ^<nombre^> ^<filtro^> ^<puerto^> ^<url^>
     exit /b 1
 )
 
-rem pnpm puede venir del PATH o solo via corepack
-set "PNPM=pnpm"
-where pnpm >nul 2>&1 || set "PNPM=corepack pnpm"
+echo [_prod-launch] Deteniendo %NAME% si estaba activo...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\stop-servers.ps1" -App %NAME% -Quiet
 
-echo [_prod-launch] Liberando el puerto %PORT%...
-call :killport %PORT%
-rem ~2s sin depender de stdin (timeout falla con entrada redirigida)
-ping -n 3 127.0.0.1 >nul
-
-start "%NAME% bbspos (prod)" /min cmd /c "cd /d ""%ROOT%"" && %PNPM% --filter %FILTER% start > ""%LOG%"" 2>&1"
+echo [_prod-launch] Iniciando %NAME% (prod) en el puerto %PORT%...
+node "%ROOT%\scripts\start-server.mjs" --app %NAME% --mode prod
+if errorlevel 1 (
+    echo [_prod-launch] ERROR: no se pudo iniciar %NAME%. Compila con build-all-prod.bat y revisa %TEMP%\bbspos-%NAME%-prod.log
+    exit /b 1
+)
 echo [_prod-launch] %NAME%: %URL%
-echo [_prod-launch] Log: %LOG%
+echo [_prod-launch] Log: %TEMP%\bbspos-%NAME%-prod.log
 exit /b 0
-
-:killport
-for /f "tokens=5" %%P in ('netstat -aon ^| findstr ":%~1 " ^| findstr "LISTENING"') do taskkill /PID %%P /F >nul 2>&1
-goto :eof

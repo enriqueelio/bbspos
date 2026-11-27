@@ -20,7 +20,11 @@
     "db:sync": "scripts\\db-sync.bat",
     "setup-env": "node scripts/setup-env.mjs",
     "proxy": "node scripts/https-proxy/proxy.mjs",
-    "pwa:icons": "node scripts/generate-pwa-icons.mjs"
+    "pwa:icons": "node scripts/generate-pwa-icons.mjs",
+    "tray": "wscript //nologo scripts\\bbspos-tray.vbs",
+    "status": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\bbspos-tray.ps1 -Status",
+    "tray:install": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\bbspos-tray.ps1 -Install",
+    "tray:uninstall": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\bbspos-tray.ps1 -Uninstall"
   },
   "devDependencies": {
     "eslint": "^8.57.0",

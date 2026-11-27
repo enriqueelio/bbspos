@@ -53,14 +53,16 @@ if ($Install) {
     return
 }
 
+$node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+$launcher = Join-Path $PSScriptRoot "start-server.mjs"
+
 foreach ($a in $apps) {
     $port = $map[$a].Port
-    $filter = $map[$a].Filter
     $listening = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     if (-not $listening) {
-        $log = Join-Path $env:TEMP "bbspos-$a-prod.log"
-        $cmd = "cd /d `"$root`" && corepack pnpm --filter $filter start > `"$log`" 2>&1"
-        Start-Process -FilePath "cmd.exe" -ArgumentList "/c $cmd" -WindowStyle Minimized
+        if (-not $node) { throw "No se encontro node.exe en el PATH." }
+        $argList = @(('"' + $launcher + '"'), "--app", $a, "--mode", "prod")
+        Start-Process -FilePath $node -ArgumentList $argList -WindowStyle Hidden
     }
 }
 

@@ -632,6 +632,19 @@ export function formatCashCloseText(record: CashCloseRecord): string {
   lines.push(row("Fecha:", record.date));
   lines.push(row("Hora:", localTime));
   lines.push(row("Cajero:", truncate(record.userName, WIDTH - 8)));
+  if (record.reopenedAt) {
+    const reopened = new Date(record.reopenedAt);
+    const reopenedTime = `${String(reopened.getHours()).padStart(2, "0")}:${String(
+      reopened.getMinutes(),
+    ).padStart(2, "0")}`;
+    lines.push(row("Reabierto:", reopenedTime));
+    if (record.reopenedByName) {
+      lines.push(row("Por:", truncate(record.reopenedByName, WIDTH - 5)));
+    }
+    if (record.reopenReason) {
+      lines.push(...wrap(`Motivo: ${record.reopenReason}`, WIDTH));
+    }
+  }
 
   lines.push(repeat("-", WIDTH));
   lines.push(centered("ARQUEO DE EFECTIVO"));

@@ -995,6 +995,10 @@ export interface CashCloseRecord {
   expectedCash: number;
   diffCash: number;
   notes: string | null;
+  /** Reapertura del día, si el cierre fue reabierto para volver a cerrar. */
+  reopenedAt: string | null;
+  reopenedByName: string | null;
+  reopenReason: string | null;
   movements: CashMovementRecord[];
 }
 

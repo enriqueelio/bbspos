@@ -485,11 +485,19 @@ model CashClose {
   // rechargeCash, movimientos manuales y el excedente automático).
   diffCash      Float
   notes         String?
+  // Reapertura del día: si el cajero hace ventas después de cerrar, puede
+  // reabrir su cierre y volver a cerrar. Cada reapertura queda auditada aquí;
+  // el cierre reabierto conserva sus cifras y el nuevo cierre recalcula todo.
+  reopenedAt     DateTime?
+  reopenedById   String?
+  reopenedByName String?
+  reopenReason   String?
   createdAt     DateTime @default(now())
   movements     CashMovement[]
 
   @@index([date])
   @@index([closedAt])
+  @@index([date, userId])
 }
 
 // Ingresos y egresos de efectivo de la gaveta (pan, agua, fondo de caja,

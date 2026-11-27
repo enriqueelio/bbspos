@@ -37,6 +37,7 @@ import {
   confirmCashClose,
   printCashClose,
   registerCashMovement,
+  reopenCashClose,
   voidCashMovement,
 } from "@/app/actions/cash-close";
 
@@ -106,6 +107,8 @@ export function CashCloseView({
     ok: boolean;
     text: string;
   } | null>(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopenPending, startReopenTransition] = useTransition();
   const [movementType, setMovementType] =
     useState<CashMovementType>("EGRESO");
   const [movementConcept, setMovementConcept] = useState("");
@@ -127,8 +130,12 @@ export function CashCloseView({
     0,
   );
   const diffCash = countedCash - stats.expectedCash;
-  const myClose = closes[0] ?? null;
-  const alreadyClosed = myClose !== null;
+  const latestClose = closes[0] ?? null;
+  // Un cierre está "vigente" solo si es el más reciente y no fue reabierto.
+  // Si el último cierre fue reabierto, el día queda abierto para volver a cerrar.
+  const activeClose =
+    latestClose && !latestClose.reopenedAt ? latestClose : null;
+  const alreadyClosed = activeClose !== null;
   const canConfirm = canClose && !alreadyClosed;
 
   function onKeyDown(
@@ -231,6 +238,28 @@ export function CashCloseView({
     });
   }
 
+  function onReopen() {
+    if (!activeClose) return;
+    setResult(null);
+    startReopenTransition(async () => {
+      try {
+        const res = await reopenCashClose({
+          closeId: activeClose.id,
+          reason: reopenReason,
+        });
+        setResult({ ok: true, text: res.message });
+        setReopenReason("");
+        router.refresh();
+      } catch (e) {
+        setResult({
+          ok: false,
+          text:
+            e instanceof Error ? e.message : "No se pudo reabrir el cierre.",
+        });
+      }
+    });
+  }
+
   async function onReprint(id: string) {
     setBusyPrintId(id);
     try {
@@ -247,18 +276,69 @@ export function CashCloseView({
 
   return (
     <div className="space-y-4">
-      {alreadyClosed && (
+      {alreadyClosed && activeClose && (
+        <Card className="border-amber-500/40 bg-amber-500/5">
+          <CardContent className="space-y-3 px-4 py-3 text-sm text-amber-200">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>
+                Ya registraste tu cierre de hoy a las{" "}
+                {new Date(activeClose.closedAt).toLocaleTimeString("es-BO", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+                . Si hiciste ventas o movimientos después, reabre el día y vuelve
+                a cerrar con todas las ventas.
+              </span>
+            </div>
+            {canClose && (
+              <div className="flex flex-wrap items-end gap-2">
+                <label className="block flex-1">
+                  <span className="mb-1 block text-xs font-semibold text-amber-100">
+                    Motivo de la reapertura (obligatorio)
+                  </span>
+                  <Input
+                    value={reopenReason}
+                    onChange={(e) => {
+                      setReopenReason(e.target.value);
+                      setResult(null);
+                    }}
+                    placeholder="Ej.: venta posterior al cierre"
+                    maxLength={300}
+                    className="w-full"
+                  />
+                </label>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={reopenPending || !reopenReason.trim()}
+                  onClick={onReopen}
+                  className="bg-amber-600 text-white hover:bg-amber-500"
+                >
+                  {reopenPending ? "Reabriendo…" : "Reabrir cierre"}
+                </Button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
+      {!alreadyClosed && latestClose?.reopenedAt && (
         <Card className="border-amber-500/40 bg-amber-500/5">
           <CardContent className="flex items-start gap-2 px-4 py-3 text-sm text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              Ya registraste tu cierre de hoy a las{" "}
-              {new Date(myClose.closedAt).toLocaleTimeString("es-BO", {
+              Día reabierto a las{" "}
+              {new Date(latestClose.reopenedAt).toLocaleTimeString("es-BO", {
                 hour: "2-digit",
                 minute: "2-digit",
               })}
-              . Este cierre cubre únicamente tus ventas y movimientos; solo tú
-              puedes consultarlo o reimprimirlo.
+              {latestClose.reopenedByName
+                ? ` por ${latestClose.reopenedByName}`
+                : ""}
+              {latestClose.reopenReason ? ` · ${latestClose.reopenReason}` : ""}
+              . Puedes registrar movimientos y volver a cerrar con todas las
+              ventas del día.
             </span>
           </CardContent>
         </Card>
@@ -742,7 +822,7 @@ export function CashCloseView({
               onClick={onConfirm}
               title={
                 alreadyClosed
-                  ? "Ya registraste tu cierre de hoy"
+                  ? "Reabre el día para volver a cerrar"
                   : canClose
                     ? undefined
                     : "Solo un cajero o administrador puede confirmar el cierre"
@@ -758,8 +838,7 @@ export function CashCloseView({
             )}
             {alreadyClosed && (
               <span className="text-sm text-amber-300">
-                Tu cierre de hoy ya fue registrado. Cada cajero puede cerrar una
-                sola vez al día.
+                Reabre el día para volver a cerrar con las ventas nuevas.
               </span>
             )}
           </div>
@@ -783,7 +862,7 @@ export function CashCloseView({
       {closes.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Mi cierre de hoy</CardTitle>
+            <CardTitle className="text-base">Mis cierres de hoy</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
             {closes.map((c) => (
@@ -805,6 +884,23 @@ export function CashCloseView({
                   Esperado: {formatPrice(c.expectedCash)}
                 </span>
                 <DiffBadge diff={c.diffCash} />
+                {c.reopenedAt ? (
+                  <Badge className="border border-amber-500/40 bg-amber-500/10 text-amber-300">
+                    Reabierto{" "}
+                    {new Date(c.reopenedAt).toLocaleTimeString("es-BO", {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </Badge>
+                ) : (
+                  <Badge className="bg-emerald-700 text-white">Vigente</Badge>
+                )}
+                {c.reopenedAt && (
+                  <span className="w-full text-xs text-amber-300/90">
+                    Reabierto por {c.reopenedByName ?? "—"}
+                    {c.reopenReason ? ` · ${c.reopenReason}` : ""}
+                  </span>
+                )}
                 {c.autoSurplus > 0 && (
                   <span className="w-full text-xs text-amber-300">
                     Excedente registrado automáticamente:{" "}

@@ -140,6 +140,23 @@ export async function getCashCloseStats(
   };
 }
 
+/** Cierre activo (no reabierto) del día del cajero, si existe. Solo cuenta el
+ *  último cierre: una vez reabierto, el día queda abierto y puede volver a
+ *  cerrarse creando un nuevo registro acumulado. */
+export async function getActiveCashClose(
+  dateKey: string,
+  userId: string,
+  db: Pick<Prisma.TransactionClient, "cashClose"> = prisma,
+): Promise<{ id: string; closedAt: Date } | null> {
+  const latest = await db.cashClose.findFirst({
+    where: { date: dateKey, userId },
+    orderBy: { closedAt: "desc" },
+    select: { id: true, closedAt: true, reopenedAt: true },
+  });
+  if (!latest || latest.reopenedAt) return null;
+  return { id: latest.id, closedAt: latest.closedAt };
+}
+
 /** Movimientos de efectivo activos del día del cajero (más reciente primero). */
 export async function getCashMovements(
   dateKey: string,
@@ -184,6 +201,9 @@ export async function getCashCloses(
     expectedCash: row.systemCash,
     diffCash: row.diffCash,
     notes: row.notes,
+    reopenedAt: row.reopenedAt?.toISOString() ?? null,
+    reopenedByName: row.reopenedByName ?? null,
+    reopenReason: row.reopenReason ?? null,
     movements: [],
   }));
 }

@@ -14,7 +14,7 @@ import {
 } from "@bbspos/types";
 import { getRequiredSession } from "@/lib/session";
 import { todayKey } from "@/lib/day";
-import { getCashCloseStats } from "@/lib/cash-close";
+import { getActiveCashClose, getCashCloseStats } from "@/lib/cash-close";
 import {
   formatCashCloseText,
   getPrinterConfig,
@@ -73,13 +73,10 @@ export async function registerCashMovement(input: {
     throw new Error("Tu usuario no existe en la base de datos.");
   }
 
-  const myClose = await prisma.cashClose.findFirst({
-    where: { date: todayKey(), userId: dbUser.id },
-    select: { id: true },
-  });
-  if (myClose) {
+  const activeClose = await getActiveCashClose(todayKey(), dbUser.id);
+  if (activeClose) {
     throw new Error(
-      "Ya registraste tu cierre de caja de hoy. No se pueden agregar más movimientos.",
+      "Ya registraste tu cierre de caja de hoy. Reábrelo para agregar movimientos.",
     );
   }
 
@@ -211,17 +208,16 @@ export async function confirmCashClose(input: {
   // contado supera lo esperado, el excedente queda registrado como ingreso y
   // nunca se muestra como "sobrante" sin contabilizar.
   const result = await prisma.$transaction(async (tx) => {
-    const existing = await tx.cashClose.findFirst({
-      where: { date: dateKey, userId: dbUser.id },
-      select: { id: true, closedAt: true },
-    });
-    if (existing) {
-      const hora = existing.closedAt.toLocaleTimeString("es-BO", {
+    const activeClose = await getActiveCashClose(dateKey, dbUser.id, tx);
+    if (activeClose) {
+      const hora = activeClose.closedAt.toLocaleTimeString("es-BO", {
         timeZone: "America/La_Paz",
         hour: "2-digit",
         minute: "2-digit",
       });
-      throw new Error(`Ya registraste tu cierre de hoy a las ${hora}.`);
+      throw new Error(
+        `Ya registraste tu cierre de hoy a las ${hora}. Reábrelo para volver a cerrar.`,
+      );
     }
 
     const stats = await getCashCloseStats(dateKey, dbUser.id, tx);
@@ -289,6 +285,80 @@ export async function confirmCashClose(input: {
         : result.diffCash === 0
           ? "Cierre de caja guardado. El efectivo cuadra exacto."
           : `Cierre de caja guardado. Faltante de Bs ${Math.abs(result.diffCash)}.`,
+  };
+}
+
+/** Reabre el cierre del día del propio cajero para poder volver a cerrar con
+ *  las ventas y movimientos nuevos. Solo el dueño, solo el día actual y solo el
+ *  cierre más reciente; el motivo es obligatorio y queda auditado. */
+export async function reopenCashClose(input: {
+  closeId: string;
+  reason: string;
+}): Promise<{ message: string }> {
+  const session = await getRequiredSession();
+  if (!canManageCash(session.user.role)) {
+    throw new Error("No autorizado. Los meseros no pueden reabrir la caja.");
+  }
+
+  const reason = String(input.reason ?? "").trim();
+  if (!reason) {
+    throw new Error("Escribe el motivo de la reapertura.");
+  }
+  if (reason.length > 300) {
+    throw new Error("El motivo es demasiado largo (máx. 300 caracteres).");
+  }
+
+  const row = await prisma.cashClose.findUnique({
+    where: { id: input.closeId },
+    select: { id: true, date: true, userId: true, reopenedAt: true },
+  });
+  if (!row) {
+    throw new Error("Cierre de caja no encontrado.");
+  }
+  if (row.userId !== session.user.id) {
+    throw new Error("Solo el cajero que realizó este cierre puede reabrirlo.");
+  }
+  if (row.date !== todayKey()) {
+    throw new Error("Solo puedes reabrir el cierre de hoy.");
+  }
+  if (row.reopenedAt) {
+    throw new Error("Este cierre ya fue reabierto.");
+  }
+
+  // Solo el cierre más reciente del día puede reabrirse.
+  const latest = await prisma.cashClose.findFirst({
+    where: { date: row.date, userId: session.user.id },
+    orderBy: { closedAt: "desc" },
+    select: { id: true },
+  });
+  if (latest?.id !== row.id) {
+    throw new Error("Solo puedes reabrir el cierre más reciente del día.");
+  }
+
+  const dbUser = await prisma.user.findUnique({
+    where: { id: session.user.id },
+    select: { id: true, name: true },
+  });
+
+  // updateMany con reopenedAt: null evita una doble reapertura por doble clic.
+  const result = await prisma.cashClose.updateMany({
+    where: { id: row.id, reopenedAt: null },
+    data: {
+      reopenedAt: new Date(),
+      reopenedById: dbUser?.id ?? session.user.id,
+      reopenedByName: dbUser?.name ?? null,
+      reopenReason: reason,
+    },
+  });
+  if (result.count === 0) {
+    throw new Error("Este cierre ya fue reabierto.");
+  }
+
+  revalidatePath("/");
+
+  return {
+    message:
+      "Cierre reabierto. Puedes registrar movimientos y volver a cerrar con todas las ventas del día.",
   };
 }
 
@@ -365,6 +435,9 @@ export async function printCashClose(closeId: string): Promise<string> {
       expectedCash: row.systemCash,
       diffCash: row.diffCash,
       notes: row.notes,
+      reopenedAt: row.reopenedAt?.toISOString() ?? null,
+      reopenedByName: row.reopenedByName ?? null,
+      reopenReason: row.reopenReason ?? null,
       movements,
     }),
     {

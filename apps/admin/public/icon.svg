@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="BBSPOS Admin">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366f1"/>
+      <stop offset="1" stop-color="#4338ca"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect x="300" y="96" width="26" height="124" rx="13" transform="rotate(18 313 158)" fill="#eef2ff"/>
+  <path d="M168 200h176l-20 186a40 40 0 0 1-40 36h-56a40 40 0 0 1-40-36z" fill="#ffffff"/>
+  <rect x="156" y="168" width="200" height="38" rx="19" fill="#ffffff"/>
+  <circle cx="216" cy="304" r="16" fill="#4338ca"/>
+  <circle cx="262" cy="338" r="14" fill="#4338ca"/>
+  <circle cx="306" cy="300" r="12" fill="#4338ca"/>
+  <circle cx="240" cy="270" r="10" fill="#4338ca"/>
+  <rect x="316" y="316" width="124" height="122" rx="18" fill="#fbbf24"/>
+  <rect x="338" y="392" width="18" height="28" rx="4" fill="#3730a3"/>
+  <rect x="368" y="368" width="18" height="52" rx="4" fill="#3730a3"/>
+  <rect x="398" y="344" width="18" height="76" rx="4" fill="#3730a3"/>
+</svg>

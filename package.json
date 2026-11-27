@@ -19,7 +19,8 @@
     "rename-toppings": "pnpm --filter @bbspos/db rename-toppings",
     "db:sync": "scripts\\db-sync.bat",
     "setup-env": "node scripts/setup-env.mjs",
-    "proxy": "node scripts/https-proxy/proxy.mjs"
+    "proxy": "node scripts/https-proxy/proxy.mjs",
+    "pwa:icons": "node scripts/generate-pwa-icons.mjs"
   },
   "devDependencies": {
     "eslint": "^8.57.0",

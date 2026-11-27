@@ -16,6 +16,6 @@ export default withAuth({
 
 export const config = {
   matcher: [
-    "/((?!login|api/auth|api/reports|_next/static|_next/image|favicon.ico).*)",
+    "/((?!login|api/auth|api/reports|_next/static|_next/image|favicon.ico|manifest.json|sw.js|icon).*)",
   ],
 };

@@ -21,3 +21,6 @@ export { cn } from "./lib/utils";
 export * from "./components/user-icon";
 export * from "./icons/category-icon-names";
 export * from "./icons/category-icons";
+export * from "./components/pwa/pwa-register";
+export * from "./components/pwa/pwa-update-prompt";
+export * from "./components/pwa/pwa-install-button";

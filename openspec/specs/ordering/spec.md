@@ -8,7 +8,22 @@ Gestiona los pedidos del restaurante: creación de un pedido desde el carrito de
 
 ### Requirement: Creación de pedido desde el carrito
 
-El sistema SHALL permitir crear un pedido con los ítems del carrito, pudiendo ser cada ítem una bebida (con su configuración: categoría, sabor, tamaño y tipo de boba, y sus toppings con precio capturado) o un platillo del menú (con su nombre, sección/categoría, su precio fijo capturado y, cuando aplique, su variante con el precio de la variante capturado), persistiendo en cada caso la cantidad, el precio unitario capturado y el total del pedido en bolivianos. El pedido SHALL aceptar además indicaciones especiales opcionales del cliente.
+El sistema SHALL permitir crear un pedido con los ítems del carrito, pudiendo ser cada ítem una bebida (con su configuración: categoría, sabor, tamaño y tipo de boba, y sus toppings con precio capturado) o un platillo del menú (con su nombre, sección/categoría, su precio fijo capturado y, cuando aplique, su variante con el precio de la variante capturado), persistiendo en cada caso la cantidad, el precio unitario capturado y el total del pedido en bolivianos. El pedido SHALL aceptar además indicaciones especiales opcionales del cliente. Si el método de pago es `PENSION`, el pedido SHALL persistir `accountId` referenciando la `CustomerAccount` del pensionado, y el sistema SHALL validar que la cuenta exista y, si es `POSTPAGO`, que el consumo no exceda el `creditLimit`.
+
+#### Scenario: Pedido creado con pago PENSION
+
+- **WHEN** el cajero crea un pedido seleccionando "Cuenta Pensionado" y eligiendo un pensionado
+- **THEN** el pedido se crea con `paymentMethod = PENSION`, `accountId` = `CustomerAccount.id` del pensionado, y el `balance` de la cuenta se actualiza atómicamente (aumenta la deuda en `POSTPAGO`, reduce el saldo en `PREPAGO`)
+
+#### Scenario: Pedido PENSION rechazado por límite de crédito Postpago
+
+- **WHEN** el cajero intenta crear un pedido `PENSION` para un pensionado `POSTPAGO` cuyo consumo excedería su `creditLimit`
+- **THEN** el sistema rechaza la creación con un error que indica el límite y el saldo disponible, y no crea el pedido
+
+#### Scenario: Pedido PENSION de un cliente sin cuenta
+
+- **WHEN** se intenta crear un pedido `PENSION` para un cliente que no tiene `CustomerAccount`
+- **THEN** el sistema rechaza la operación y no crea el pedido
 
 #### Scenario: Pedido creado correctamente
 
@@ -42,27 +57,27 @@ El sistema SHALL permitir crear un pedido con los ítems del carrito, pudiendo s
 
 ### Requirement: Identificación del pedido
 
-El sistema SHALL asignar a cada pedido un identificador único y registrar la fecha y hora de creación. El sistema SHALL además asignar a cada pedido un número de secuencia diario (`seq`) que comienza en 1 al inicio de cada día (zona horaria local del servidor) y se incrementa con cada pedido, de modo que el número visible del pedido se reinicia diariamente.
+El sistema SHALL asignar a cada pedido un identificador único, registrar la fecha y hora de creación y asignar dos secuencias: `seq`, que es un contador global único que nunca se reinicia, y `daySeq`, que comienza en 1 al inicio de cada día local (`America/La_Paz`) y se incrementa con cada pedido de ese día. El número visible del ticket SHALL ser `daySeq` y, solo cuando un pedido histórico no lo tenga, `seq` como respaldo. La secuencia diaria SHALL ser única por día y el sistema SHALL evitar asignar dos veces el mismo número dentro de la misma jornada.
 
 #### Scenario: Pedido identificable
 
 - **WHEN** se consulta un pedido
-- **THEN** el sistema devuelve su identificador único y su fecha de creación
+- **THEN** el sistema devuelve su identificador único, su fecha de creación y sus secuencias global y diaria
 
 #### Scenario: Número de secuencia diario
 
 - **WHEN** un pedido se crea después de otro el mismo día
-- **THEN** el sistema le asigna el siguiente número de secuencia del día (pedido 1, 2, 3, …)
+- **THEN** el sistema le asigna el siguiente `daySeq` del día (1, 2, 3, ...) sin importar el `seq` global
 
-#### Scenario: Reinicio diario de la secuencia
+#### Scenario: Reinicio diario de la secuencia visible
 
 - **WHEN** se crea el primer pedido de un día nuevo
-- **THEN** el sistema reinicia la secuencia a 1, independientemente del último número del día anterior
+- **THEN** su `daySeq` es 1, independientemente del último número del día anterior
 
-#### Scenario: Número mostrado en tres dígitos
+#### Scenario: Número visible del ticket
 
 - **WHEN** el sistema muestra el número del pedido en tickets, cola, comandas y reimpresiones
-- **THEN** el número se formatea a tres dígitos (`001`, `024`, `999`), permitiendo hasta 999 pedidos por día antes de reiniciar el contador visual
+- **THEN** usa `daySeq` y, si ese pedido histórico no tiene `daySeq`, usa `seq` como respaldo
 
 ### Requirement: Estados de pedido
 
@@ -95,7 +110,7 @@ El sistema SHALL mantener el estado de cada pedido dentro de una secuencia defin
 
 ### Requirement: Registro de pago del pedido
 
-El sistema SHALL permitir al cajero aceptar un pedido en estado `RECIBIDO` registrando el método de pago elegido por el cliente, únicamente **Efectivo** o **QR**, junto con la fecha de pago y el usuario responsable; el pedido pasa a `ACEPTADO`. El cajero puede registrar un pago simple (un método) o un pago dividido (dos métodos con montos explícitos que sumen el total).
+El sistema SHALL permitir al cajero aceptar un pedido en estado `RECIBIDO` registrando el método de pago elegido por el cliente, únicamente **Efectivo** o **QR**, junto con la fecha de pago y el usuario responsable; el pedido pasa a `ACEPTADO`. El cajero puede registrar un pago simple (un método) o un pago dividido (dos métodos con montos explícitos que sumen el total). Los pedidos con `paymentMethod = PENSION` se crean directamente en `ACEPTADO` (ya "pagados" a cuenta) y llevan `accountId`; no pasan por esta acción de aceptación posterior.
 
 #### Scenario: Aceptación con Efectivo
 
@@ -110,7 +125,7 @@ El sistema SHALL permitir al cajero aceptar un pedido en estado `RECIBIDO` regis
 #### Scenario: Pago dividido
 
 - **WHEN** el cajero acepta un pedido usando la opción de cobro dividido, indicando dos métodos distintos y montos que sumen el total
-- **THEN** el sistema registra ambos métodos de pago con sus montos y marca el pedido como ACEPTADO
+- **THEN** el sistema registra ambos métodos de pago con sus montos y marca el pedido como `ACEPTADO`
 
 #### Scenario: Aceptación exige método
 
@@ -121,6 +136,11 @@ El sistema SHALL permitir al cajero aceptar un pedido en estado `RECIBIDO` regis
 
 - **WHEN** el cajero intenta registrar un pago dividido pero los montos no suman el total, los métodos son iguales, o alguno es cero
 - **THEN** el sistema rechaza la operación y muestra un mensaje de error descriptivo
+
+#### Scenario: Pedido PENSION ya nace ACEPTADO
+
+- **WHEN** se crea un pedido con `paymentMethod = PENSION` y `accountId` válido
+- **THEN** el pedido se crea directamente con `status = ACEPTADO`, `paidAt = now()`, y `accountId` referenciando la `CustomerAccount`
 
 ### Requirement: Listado de pedidos en el admin
 

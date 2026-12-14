@@ -36,6 +36,7 @@ const SETTINGS_ITEMS = [
   { href: "/customers", label: "Clientes" },
   { href: "/pensionados", label: "Pensionados" },
   { href: "/customers-ranking", label: "Lealtad / Frecuentes" },
+  { href: "/database", label: "Base de datos" },
 ];
 
 function SettingsMenu() {

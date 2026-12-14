@@ -217,7 +217,7 @@ El reporte de la app del cajero SHALL limitar las métricas de rendimiento (pedi
 
 ### Requirement: Cierre de caja del día
 
-La app del cajero SHALL ofrecer un cierre de caja por día que concilie el efectivo físicamente contado por denominación contra el efectivo esperado según el sistema. El cierre SHALL calcular los totales esperados por método de pago (efectivo, QR y tarjeta) sobre los pedidos entregados del día, prorrateando los pagos divididos entre sus métodos, y SHALL contemplar las cuentas de pensionados: los consumos cobrados contra cuenta no entran a la caja y las recargas o pagos de deuda sí son ingresos del día. Al guardar, el sistema SHALL persistir el cierre con la hora, el usuario responsable, las denominaciones contadas, el total contado, los contrastes del sistema, el sobrante/faltante resultante y una nota opcional, y SHALL permitir consultar el historial de cierres del día y reimprimir el ticket resumen.
+La app del cajero SHALL ofrecer un cierre de caja por día que concilie el efectivo físicamente contado por denominación contra el efectivo esperado según el sistema. El cierre SHALL calcular los totales esperados por método de pago (efectivo, QR y tarjeta) sobre los pedidos entregados del día, prorrateando los pagos divididos entre sus métodos, y SHALL contemplar las cuentas corrientes de pensionados: los consumos cobrados contra cuenta (pedidos con `paymentMethod = PENSION` y `accountId`) NO entran a la caja y las recargas o pagos de deuda (`CustomerLedger` con tipo `RECARGA` o `PAGO_DEUDA`) SÍ son ingresos del día. Al guardar, el sistema SHALL persistir el cierre con la hora, el usuario responsable, las denominaciones contadas, el total contado, los contrastes del sistema, el sobrante/faltante resultante y una nota opcional, y SHALL permitir consultar el historial de cierres del día y reimprimir el ticket resumen.
 
 #### Scenario: Contraste con pedidos entregados
 
@@ -233,6 +233,35 @@ La app del cajero SHALL ofrecer un cierre de caja por día que concilie el efect
 
 - **WHEN** el cajero completa el arqueo por denominación y guarda el cierre
 - **THEN** el sistema calcula el total contado, lo contrasta con el efectivo esperado y guarda el sobrante o faltante con nota opcional y usuario responsable
+
+### Requirement: Cobro a cuenta en Nueva Venta
+
+La pantalla de Nueva Venta del cajero SHALL mostrar la lista de pensionados disponibles para cobro a cuenta consultando la existencia de una `CustomerAccount`: solo los clientes con cuenta aparecen en el selector "Cuenta Pensionado" y la lista SHALL mostrar nombre, teléfono, saldo actual y modalidad. Al seleccionar uno, el cobro SHALL registrar `paymentMethod = PENSION` y `accountId` en el `Order`, descontar el total del `balance` de la cuenta en la misma transacción y registrar el `CONSUMO` en su libro. Para `PREPAGO` SHALL exigir saldo suficiente; para `POSTPAGO` SHALL permitir aumentar la deuda y validar el `creditLimit`.
+
+#### Scenario: Seleccionar pensionado para cobro a cuenta
+
+- **WHEN** el cajero abre "Nueva Venta" y elige "Cuenta Pensionado"
+- **THEN** ve la lista de clientes con `CustomerAccount`, con su nombre, teléfono, saldo y modalidad
+
+#### Scenario: Cobro a cuenta Prepago
+
+- **WHEN** el cajero cobra un pedido de 80 Bs a un pensionado `PREPAGO` con `balance = 200`
+- **THEN** el pedido se crea con `paymentMethod = PENSION` y `accountId`, y el `balance` de la cuenta queda en 120 Bs
+
+#### Scenario: Cobro a cuenta Postpago dentro del límite
+
+- **WHEN** el cajero cobra un pedido de 100 Bs a un pensionado `POSTPAGO` con `creditLimit = 500` y `balance = -200`
+- **THEN** el pedido se crea con `paymentMethod = PENSION` y `accountId`, y el `balance` queda en -300 Bs
+
+#### Scenario: Cobro a cuenta Postpago que excede el límite
+
+- **WHEN** el cajero intenta cobrar 100 Bs a un pensionado `POSTPAGO` con `creditLimit = 500` y `balance = -450`
+- **THEN** el sistema rechaza el cobro, no crea el pedido e informa que el límite fue excedido y cuánto saldo queda disponible
+
+#### Scenario: Cliente sin cuenta no aparece
+
+- **WHEN** el cajero abre el selector "Cuenta Pensionado"
+- **THEN** solo aparecen clientes con `CustomerAccount`, no clientes de mostrador
 
 ### Requirement: Arqueo de efectivo tipo Excel
 

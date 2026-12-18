@@ -70,6 +70,7 @@ export default async function MenuPage() {
           price: o.price,
         })),
         available: mi.available,
+        activeDays: mi.activeDays,
       }))}
       alitaSauces={alitaSauces.map((s) => ({
         id: s.id,

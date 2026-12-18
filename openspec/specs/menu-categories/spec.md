@@ -58,9 +58,9 @@ El sistema SHALL permitir reordenar las categorías desde el panel del admin med
 - **WHEN** el admin envía un reordenamiento que no incluye todas las categorías o contiene claves repetidas
 - **THEN** el sistema rechaza la operación con un error de confiito y ningún cambio se persiste
 
-### Requirement: Categorías especiales ALMUERZO y BUBAS
+### Requirement: Categorías especiales ALMUERZO, BUBAS y PROMOS
 
-El sistema SHALL mantener la categoría `ALMUERZO` reservada para el Menú del Día con la bandera `visibleInBar = false` (no aparece en la barra de secciones del cajero ni en las pestañas de la carta), de modo que la operación de almuerzos del día SHALL ofrecerse únicamente con platos de esa categoría. La categoría `BUBAS` SHALL aparecer en la barra como apertura del catálogo de bebidas, sin platos asociados.
+El sistema SHALL mantener la categoría `ALMUERZO` reservada para el Menú del Día con la bandera `visibleInBar = false` (no aparece en la barra de secciones del cajero ni en las pestañas de la carta), de modo que la operación de almuerzos del día SHALL ofrecerse únicamente con platos de esa categoría. La categoría `BUBAS` SHALL aparecer en la barra como apertura del catálogo de bebidas, sin platos asociados. La categoría `PROMOS` SHALL ser una categoría de la carta visible en la barra, reservada para promociones configurables por el admin, y SHALL ocultarse de las terminales y de la tienda cuando no tenga promociones disponibles vigentes para el día local actual.
 
 #### Scenario: ALMUERZO no aparece en la barra
 
@@ -72,14 +72,19 @@ El sistema SHALL mantener la categoría `ALMUERZO` reservada para el Menú del D
 - **WHEN** la barra del cajero recibe la categoría `BUBAS`
 - **THEN** al seleccionarla se abre el configurador de bebidas (sabores, tamaños, bobas y toppings) sin platos de carta
 
+#### Scenario: PROMOS se oculta sin promociones vigentes
+
+- **WHEN** la categoría `PROMOS` está activa pero no tiene platos disponibles y vigentes para hoy
+- **THEN** la barra del cajero, las pestañas del mesero y el catálogo de la tienda no la muestran
+
 ### Requirement: Catálogo inicial sembrado
 
-El sistema SHALL incluir una semilla inicial de categorías que reproduzca el orden vigente de la barra actual (MILANESA, SANDWICHES, HAMBURGUESA, LOMO, POLLO, ALITA, ENSALADA, PIQUEO, COMPARTIR, KIDS, POSTRE, WAFFLE, PANCAKE, EXTRAS, BEBIDA y BUBAS), más `ALMUERZO` con `visibleInBar = false`, con sus íconos y colores actuales, y SHALL copiar las imágenes ya cargadas desde el modelo anterior de configuración. La semilla SHALL ser idempotente: re-ejecutarla SHALL NOT duplicar ni alterar las categorías existentes.
+El sistema SHALL incluir una semilla inicial de categorías que reproduzca el orden vigente de la barra actual (MILANESA, SANDWICHES, HAMBURGUESA, LOMO, POLLO, ALITA, ENSALADA, PIQUEO, COMPARTIR, KIDS, POSTRE, WAFFLE, PANCAKE, EXTRAS, BEBIDA y BUBAS), más `ALMUERZO` con `visibleInBar = false` y `PROMOS` visible en la barra (nombre "Promos", ícono `Sparkles`, color `#F43F5E`), con sus íconos y colores actuales, y SHALL copiar las imágenes ya cargadas desde el modelo anterior de configuración. La semilla SHALL ser idempotente: re-ejecutarla SHALL NOT duplicar ni alterar las categorías existentes.
 
 #### Scenario: Primer arranque con datos
 
 - **WHEN** el sistema se ejecuta por primera vez con el nuevo modelo
-- **THEN** el catálogo contiene las categorías de la barra con el orden y los datos de exhibición vigentes, incluida `ALMUERZO` sin aparecer en la barra
+- **THEN** el catálogo contiene las categorías de la barra con el orden y los datos de exhibición vigentes, incluidas `ALMUERZO` sin aparecer en la barra y `PROMOS` como categoría visible para promociones
 
 #### Scenario: Re-ejecución de la semilla
 
@@ -88,7 +93,7 @@ El sistema SHALL incluir una semilla inicial de categorías que reproduzca el or
 
 ### Requirement: Entrega del catálogo de categorías a las terminales
 
-El sistema SHALL entregar a las terminales de cajero y mesero, dentro del catálogo de productos, la lista de categorías activas y visibles en la barra, ordenadas por `order`, cada una con su clave, nombre, ícono, color e imagen, junto con los platos disponibles de cada una. Las categorías inactivas o con `visibleInBar = false` SHALL NOT aparecer como sección de carta en las terminales.
+El sistema SHALL entregar a las terminales de cajero y mesero, dentro del catálogo de productos, la lista de categorías activas y visibles en la barra, ordenadas por `order`, cada una con su clave, nombre, ícono, color e imagen, junto con los platos disponibles de cada una. Las categorías inactivas o con `visibleInBar = false` SHALL NOT aparecer como sección de carta en las terminales. La categoría `PROMOS` SHALL entregarse únicamente cuando tenga al menos un plato disponible y vigente para el día local actual en `America/La_Paz`.
 
 #### Scenario: La barra refleja las categorías activas en orden
 
@@ -99,3 +104,8 @@ El sistema SHALL entregar a las terminales de cajero y mesero, dentro del catál
 
 - **WHEN** una categoría se desactiva desde el panel del admin
 - **THEN** la barra de secciones deja de mostrarla y sus platos dejan de ofrecerse en la siguiente lectura del catálogo
+
+#### Scenario: PROMOS sin promociones del día
+
+- **WHEN** la categoría `PROMOS` está activa y visible en la barra pero sus promociones no están vigentes el día local actual
+- **THEN** el catálogo de las terminales no incluye `PROMOS` como sección de carta

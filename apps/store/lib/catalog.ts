@@ -1,5 +1,5 @@
 import { prisma, todayMenuItems, cartaMenuItems } from "@bbspos/db";
-import type { Catalog } from "@bbspos/types";
+import { PROMOS_CATEGORY_KEY, type Catalog } from "@bbspos/types";
 
 export async function getCatalog(): Promise<Catalog> {
   const [sizes, flavors, bobaTypes, drinkPrices, toppings, menuItems, cartaItems, categories] =
@@ -71,13 +71,19 @@ export async function getCatalog(): Promise<Catalog> {
     toppings,
     menuItems: menuItems.map(toMenuItemView),
     cartaItems: cartaItems.map(toMenuItemView),
-    categories: categories.map((c) => ({
-      key: c.key,
-      name: c.name,
-      iconName: c.iconName,
-      color: c.color,
-      imageUrl: c.imageUrl,
-    })),
+    categories: categories
+      .filter(
+        (c) =>
+          c.key !== PROMOS_CATEGORY_KEY ||
+          cartaItems.some((item) => item.category === PROMOS_CATEGORY_KEY),
+      )
+      .map((c) => ({
+        key: c.key,
+        name: c.name,
+        iconName: c.iconName,
+        color: c.color,
+        imageUrl: c.imageUrl,
+      })),
   };
 }
 

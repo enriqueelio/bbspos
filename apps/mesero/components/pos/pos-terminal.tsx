@@ -673,7 +673,7 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
               {variantItem && (
                 <div className="rounded-xl border border-primary/40 bg-slate-700 p-4 space-y-3">
                   <p className="text-base font-bold text-white">
-                    {variantItem.name} — elige tamaño
+                    {variantItem.name} — elige variante
                   </p>
                   <div className="grid grid-cols-2 gap-3">
                     {[...variantItem.options]

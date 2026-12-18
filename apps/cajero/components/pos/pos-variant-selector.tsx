@@ -78,7 +78,7 @@ export function PosVariantSelector({
       className="scroll-mt-20 rounded-xl border border-primary/40 bg-slate-900/80 p-4 space-y-3 shadow-lg shadow-black/20"
     >
       <p className="text-sm font-bold text-white capitalize">
-        {item.name} — elige tamaño
+        {item.name} — elige variante
       </p>
       <div className="grid grid-cols-2 gap-2">
         {sortVariantOptions(item.options).map((option) => {

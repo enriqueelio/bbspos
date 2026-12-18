@@ -52,8 +52,11 @@ import {
   BobaKindLabel,
   FlavorCategoryLabel,
   FlavorCategoryList,
+  formatActiveDays,
   formatPrice,
+  parseActiveDays,
   Role,
+  WEEKDAYS,
   type BobaType,
   type CategoryKey,
   type DrinkPrice,
@@ -224,6 +227,7 @@ export interface MenuItemAdminView {
   imageUrl: string | null;
   options: { id: string; name: string; price: number }[];
   available: boolean;
+  activeDays: string | null;
 }
 
 export interface AlitaSauceAdminView {
@@ -622,8 +626,11 @@ function SortableMenuRow({
             </button>
           )}
           <ProductThumb imageUrl={item.imageUrl} />
-          {item.name}
+          <span>{item.name}</span>
         </span>
+      </td>
+      <td className="px-4 py-2.5 text-muted-foreground">
+        {formatActiveDays(item.activeDays)}
       </td>
       {showCategory && (
         <td className="px-4 py-2.5 text-muted-foreground">
@@ -804,6 +811,9 @@ function MenuSection({
                 <th className="sticky top-0 z-20 rounded-tl-lg bg-slate-900 px-4 py-3 font-medium">
                   Nombre
                 </th>
+                <th className="sticky top-0 z-20 bg-slate-900 px-4 py-3 font-medium">
+                  Días activos
+                </th>
                 {showCategory && (
                   <th className="sticky top-0 z-20 bg-slate-900 px-4 py-3 font-medium">
                     Categoría
@@ -839,7 +849,7 @@ function MenuSection({
                   <tr>
                     <td
                       colSpan={
-                        2 + (showCategory ? 1 : 0) + (showPrice ? 1 : 0)
+                        3 + (showCategory ? 1 : 0) + (showPrice ? 1 : 0)
                       }
                       className="px-4 py-6 text-center text-sm text-muted-foreground"
                     >
@@ -903,12 +913,14 @@ export function MenuManager({
     category: string;
     price: string;
     description: string;
+    activeDays: number[];
     options: { name: string; price: string }[];
   }>({
     name: "",
     category: "",
     price: "",
     description: "",
+    activeDays: WEEKDAYS.map((d) => d.value),
     options: [],
   });
   // Búsqueda y filtro por categoría: cada pestaña conserva su estado al volver.
@@ -1090,17 +1102,21 @@ export function MenuManager({
       category,
       price: "",
       description: "",
+      activeDays: WEEKDAYS.map((d) => d.value),
       options: [],
     });
     setCartaModal({ open: true, editing: null });
   }
 
   function openEditCarta(item: MenuItemAdminView) {
+    const activeDays = parseActiveDays(item.activeDays);
     setCartaDraft({
       name: item.name,
       category: item.category,
       price: String(item.price),
       description: item.description ?? "",
+      activeDays:
+        activeDays.length > 0 ? activeDays : WEEKDAYS.map((d) => d.value),
       options: item.options.map((o) => ({
         name: o.name,
         price: String(o.price),
@@ -1132,6 +1148,7 @@ export function MenuManager({
       category: cartaDraft.category,
       price: Math.trunc(price),
       description: cartaDraft.description.trim() || null,
+      activeDays: cartaDraft.activeDays,
       options,
     };
     if (editing) {
@@ -2407,6 +2424,50 @@ export function MenuManager({
                   })
                 }
               />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-muted-foreground">
+                Días en que se ofrece
+              </label>
+              <div className="grid grid-cols-7 gap-1.5">
+                {WEEKDAYS.map((day) => {
+                  const on = cartaDraft.activeDays.includes(day.value);
+                  return (
+                    <button
+                      key={day.value}
+                      type="button"
+                      title={day.label}
+                      aria-pressed={on}
+                      onClick={() => {
+                        if (on && cartaDraft.activeDays.length === 1) return;
+                        setCartaDraft({
+                          ...cartaDraft,
+                          activeDays: on
+                            ? cartaDraft.activeDays.filter(
+                                (value) => value !== day.value,
+                              )
+                            : [...cartaDraft.activeDays, day.value].sort(
+                                (a, b) => a - b,
+                              ),
+                        });
+                      }}
+                      className={cn(
+                        "h-9 rounded-lg border text-sm font-bold transition-colors",
+                        on
+                          ? "border-amber-500 bg-amber-500/15 text-amber-300"
+                          : "border-slate-700 bg-slate-900 text-slate-500 hover:border-slate-500",
+                      )}
+                    >
+                      {day.short}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {cartaDraft.activeDays.length === WEEKDAYS.length
+                  ? "Todos los días"
+                  : formatActiveDays(cartaDraft.activeDays.join(","))}
+              </p>
             </div>
             <MenuItemOptionsEditor
               options={cartaDraft.options}

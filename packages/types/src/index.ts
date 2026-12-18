@@ -70,6 +70,81 @@ export function normalizeCategoryKey(key: string): string {
   return LEGACY_CATEGORY_MAP[key] ?? key;
 }
 
+/** Categoría reservada para promociones con vigencia por día de la semana. */
+export const PROMOS_CATEGORY_KEY = "PROMOS";
+
+/** Días ISO 8601 (1 = lunes ... 7 = domingo) en orden de lectura. */
+export const WEEKDAYS: {
+  value: number;
+  short: string;
+  abbr: string;
+  label: string;
+}[] = [
+  { value: 1, short: "L", abbr: "Lun", label: "Lunes" },
+  { value: 2, short: "M", abbr: "Mar", label: "Martes" },
+  { value: 3, short: "X", abbr: "Mié", label: "Miércoles" },
+  { value: 4, short: "J", abbr: "Jue", label: "Jueves" },
+  { value: 5, short: "V", abbr: "Vie", label: "Viernes" },
+  { value: 6, short: "S", abbr: "Sáb", label: "Sábado" },
+  { value: 7, short: "D", abbr: "Dom", label: "Domingo" },
+];
+
+/** Interpreta `activeDays` ("4" o "1,4", como se guarda en BD). Vacío = todos
+ *  los días. Devuelve valores ISO 1..7 ordenados y sin duplicados. */
+export function parseActiveDays(raw: string | null | undefined): number[] {
+  if (!raw) return [];
+  const days = raw
+    .split(",")
+    .map((value) => Number(value.trim()))
+    .filter((value) => Number.isInteger(value) && value >= 1 && value <= 7);
+  return [...new Set(days)].sort((a, b) => a - b);
+}
+
+/** Serializa una lista de días ISO a `activeDays`. Días vacíos o completos
+ *  (los 7) se guardan como null, que significa "todos los días". */
+export function serializeActiveDays(
+  days: number[] | null | undefined,
+): string | null {
+  const clean = parseActiveDays((days ?? []).join(","));
+  if (clean.length === 0 || clean.length === 7) return null;
+  return clean.join(",");
+}
+
+/** true si el platillo se ofrece el día ISO indicado (null = todos los días). */
+export function isMenuItemActiveOnWeekday(
+  activeDays: string | null | undefined,
+  isoWeekday: number,
+): boolean {
+  const days = parseActiveDays(activeDays);
+  return days.length === 0 || days.includes(isoWeekday);
+}
+
+/** Resumen legible de los días activos ("Jue", "Lun, Mié", etc.). */
+export function formatActiveDays(raw: string | null | undefined): string {
+  const days = parseActiveDays(raw);
+  if (days.length === 0 || days.length === 7) return "Todos los días";
+  return days
+    .map((value) => WEEKDAYS.find((day) => day.value === value)?.abbr ?? "")
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** Día ISO (1 = lunes ... 7 = domingo) de un instante en la zona del negocio. */
+export function zonedWeekday(
+  date: Date = new Date(),
+  timeZone = "America/La_Paz",
+): number {
+  const key = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
+  const [year, month, day] = key.split("-").map(Number);
+  const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  return weekday === 0 ? 7 : weekday;
+}
+
 /** Variante con precio propio de un platillo de la carta (misma base del Menú). */
 export interface MenuItemOptionView {
   id: string;

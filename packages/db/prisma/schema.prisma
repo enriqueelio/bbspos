@@ -102,6 +102,9 @@ model MenuItem {
   price          Int
   description    String?
   available      Boolean          @default(true)
+  // Días ISO (1=lunes..7=domingo, separados por coma) en que se ofrece.
+  // null o vacío = todos los días (p. ej. promociones válidas solo los jueves).
+  activeDays     String?
   enMenuDelDia   Boolean          @default(false)
   menuDelDiaDate String?
   imageUrl       String?

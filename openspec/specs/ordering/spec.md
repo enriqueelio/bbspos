@@ -55,6 +55,25 @@ El sistema SHALL permitir crear un pedido con los ítems del carrito, pudiendo s
 - **WHEN** el cliente envía el pedido con indicaciones especiales escritas
 - **THEN** el pedido persiste las indicaciones y estas se muestran en la comanda y en la tarjeta expandida de la cola
 
+### Requirement: Validación de disponibilidad y vigencia de platos
+
+Al cotizar o crear o editar un pedido desde las terminales de cajero y mesero, el servidor SHALL validar cada plato del catálogo contra su registro en la base de datos: SHALL exigir que exista, que esté disponible (`available = true`) y que su vigencia `activeDays` incluya el día local actual en `America/La_Paz` (vacío o nulo significa todos los días). Cuando el ítem incluya una variante (`optionId`), SHALL exigir que esa variante pertenezca al plato seleccionado. Si alguna validación falla, el sistema SHALL rechazar la operación con un error claro y SHALL NOT crear ni modificar el pedido.
+
+#### Scenario: Plato fuera de su día rechazado
+
+- **WHEN** se intenta agregar o crear un pedido con una promo que no está vigente para el día local actual
+- **THEN** el servidor rechaza la solicitud indicando que el producto no está disponible hoy y el pedido no se crea ni se modifica
+
+#### Scenario: Plato no disponible rechazado
+
+- **WHEN** se intenta cotizar o guardar un pedido con un plato marcado como no disponible
+- **THEN** el servidor rechaza la operación y no persiste el ítem
+
+#### Scenario: Variante ajena al plato rechazada
+
+- **WHEN** un ítem envía una variante que no pertenece al plato indicado
+- **THEN** el servidor rechaza la operación con un error de precio inválido y no crea el pedido
+
 ### Requirement: Identificación del pedido
 
 El sistema SHALL asignar a cada pedido un identificador único, registrar la fecha y hora de creación y asignar dos secuencias: `seq`, que es un contador global único que nunca se reinicia, y `daySeq`, que comienza en 1 al inicio de cada día local (`America/La_Paz`) y se incrementa con cada pedido de ese día. El número visible del ticket SHALL ser `daySeq` y, solo cuando un pedido histórico no lo tenga, `seq` como respaldo. La secuencia diaria SHALL ser única por día y el sistema SHALL evitar asignar dos veces el mismo número dentro de la misma jornada.

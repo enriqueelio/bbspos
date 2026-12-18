@@ -221,7 +221,7 @@ El terminal SHALL proporcionar feedback visual en interacciones táctiles: boton
 
 ### Requirement: Sección Carta en la terminal
 
-El terminal SHALL mostrar una sección "Carta" además de la de Almuerzos, con una barra de categorías entregada por el catálogo (categorías activas y visibles en barra, ordenadas como las haya ordenado el admin, sin valores fijos hardcodeados como SANDWICH, PIQUEO, MILANESA o POSTRE) y una cuadrícula de los platos disponibles de la categoría seleccionada. Cada tarjeta o pestaña de categoría SHALL mostrar su ícono y, cuando esté disponible, su color e imagen de la configuración de la categoría. Cada plato SHALL mostrar su nombre, descripción y precio. Las categorías sin platos disponibles SHALL estar deshabilitadas.
+El terminal SHALL mostrar una sección "Carta" además de la de Almuerzos, con una barra de categorías entregada por el catálogo (categorías activas y visibles en barra, ordenadas como las haya ordenado el admin, sin valores fijos hardcodeados como SANDWICH, PIQUEO, MILANESA o POSTRE) y una cuadrícula de los platos disponibles de la categoría seleccionada que estén vigentes para el día local actual en `America/La_Paz` según su `activeDays`. Cada tarjeta o pestaña de categoría SHALL mostrar su ícono y, cuando esté disponible, su color e imagen de la configuración de la categoría. Cada plato SHALL mostrar su nombre, descripción y precio. Las categorías sin platos disponibles SHALL estar deshabilitadas. La categoría `PROMOS` SHALL mostrarse en la barra únicamente cuando tenga al menos una promoción disponible y vigente para el día actual; las promos ofrecen sus variantes con su precio propio.
 
 #### Scenario: Tocar una categoría de la carta
 
@@ -240,8 +240,13 @@ El terminal SHALL mostrar una sección "Carta" además de la de Almuerzos, con u
 
 #### Scenario: Plato de carta con variantes
 
-- **WHEN** el usuario toca un plato de la carta que tiene variantes (ej: Milanesa Pollo/Res)
-- **THEN** aparece un selector de variante mostrando cada opción con su precio, y el botón de confirmación requiere elegir una variante antes de agregar al ticket
+- **WHEN** el usuario toca un plato de la carta que tiene variantes (ej: Milanesa Pollo/Res o una promo con 2 Napolitanas/2 Milapizzas/Mixta)
+- **THEN** aparece un selector titulado "elige variante" mostrando cada opción con su precio, y el botón de confirmación requiere elegir una variante antes de agregar al ticket
+
+#### Scenario: Promoción fuera de su día
+
+- **WHEN** un plato de la categoría `PROMOS` no está vigente para el día local actual
+- **THEN** no aparece en la sección Carta, y si no quedan promos vigentes la categoría `PROMOS` tampoco aparece en la barra
 
 #### Scenario: Platos de almuerzo vs. carta
 

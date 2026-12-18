@@ -16,6 +16,7 @@
 // caja se lleva unidades. Para el admin (que no es ninguna caja) `remaining` es
 // el disponible para cualquiera y `held` muestra lo que está apartado.
 import { Prisma } from "@prisma/client";
+import { isMenuItemActiveOnWeekday, zonedWeekday } from "@bbspos/types";
 import { prisma } from "./index";
 import { zonedDateKey, shiftDayKey, zonedDayBounds } from "./daily-report";
 
@@ -68,9 +69,11 @@ export async function todayMenuItems() {
 }
 
 /** Carta fija: todos los platillos disponibles de categorías distintas de
- *  ALMUERZO (Sandwiches, Milanesas, etc.) con sus variantes de precio. */
+ *  ALMUERZO (Sandwiches, Milanesas, etc.) con sus variantes de precio, filtrados
+ *  por el día de la semana vigente (America/La_Paz) para promociones. */
 export async function cartaMenuItems() {
-  return prisma.menuItem.findMany({
+  const weekday = zonedWeekday();
+  const items = await prisma.menuItem.findMany({
     where: {
       available: true,
       category: { not: "ALMUERZO" },
@@ -78,6 +81,9 @@ export async function cartaMenuItems() {
     include: { options: { orderBy: [{ sortOrder: "asc" }, { name: "asc" }] } },
     orderBy: [{ category: "asc" }, { sortOrder: "asc" }, { name: "asc" }],
   });
+  return items.filter((item) =>
+    isMenuItemActiveOnWeekday(item.activeDays, weekday),
+  );
 }
 
 /** Activa (ON) o desactiva (OFF) el Menú del Día de un plato para hoy.

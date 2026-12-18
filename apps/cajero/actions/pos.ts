@@ -16,7 +16,10 @@ import {
 } from "@bbspos/db";
 import {
   isLunchItem,
+  isMenuItemActiveOnWeekday,
   OrderStatus,
+  PROMOS_CATEGORY_KEY,
+  zonedWeekday,
   type CartItem,
   type Catalog,
   type LunchStockState,
@@ -144,13 +147,19 @@ export async function getPosCatalog(
     cartaItems: cartaItems.map((mi) => toMenuItemView(mi)),
     // Categorías de la barra del POS: nombre, ícono y color administrados por el
     // admin; el orden de lectura es el `order` de la tabla Category.
-    categories: categories.map((c) => ({
-      key: c.key,
-      name: c.name,
-      iconName: c.iconName,
-      color: c.color,
-      imageUrl: c.imageUrl,
-    })),
+    categories: categories
+      .filter(
+        (c) =>
+          c.key !== PROMOS_CATEGORY_KEY ||
+          cartaItems.some((item) => item.category === PROMOS_CATEGORY_KEY),
+      )
+      .map((c) => ({
+        key: c.key,
+        name: c.name,
+        iconName: c.iconName,
+        color: c.color,
+        imageUrl: c.imageUrl,
+      })),
   };
 }
 
@@ -239,9 +248,24 @@ async function pricePosItems(items: CartItem[]) {
         },
       };
     }
-    const unitPrice = item.optionId
-      ? optionById.get(item.optionId)?.price
-      : menuItemById.get(item.menuItemId)?.price;
+    const dbItem = menuItemById.get(item.menuItemId);
+    if (
+      !dbItem ||
+      !dbItem.available ||
+      !isMenuItemActiveOnWeekday(dbItem.activeDays, zonedWeekday())
+    ) {
+      throw new Error("El producto no está disponible hoy.");
+    }
+    let unitPrice: number | undefined;
+    if (item.optionId) {
+      const option = optionById.get(item.optionId);
+      if (!option || option.menuItemId !== dbItem.id) {
+        throw new Error("PRECIO_INVALIDO");
+      }
+      unitPrice = option.price;
+    } else {
+      unitPrice = dbItem.price;
+    }
     if (unitPrice === undefined || unitPrice <= 0) {
       throw new Error("PRECIO_INVALIDO");
     }

@@ -2,7 +2,12 @@
 
 import { revalidatePath } from "next/cache";
 import { prisma, setMenuDelDiaForToday } from "@bbspos/db";
-import { Role, type CategoryKey, type FlavorCategory } from "@bbspos/types";
+import {
+  Role,
+  serializeActiveDays,
+  type CategoryKey,
+  type FlavorCategory,
+} from "@bbspos/types";
 import { getRequiredSession } from "@/lib/session";
 
 async function requireAdminSession() {
@@ -243,6 +248,7 @@ export async function createMenuItem(input: {
   category: CategoryKey;
   price: number;
   description?: string | null;
+  activeDays?: number[] | null;
   options?: { name: string; price: number }[];
 }) {
   await getRequiredSession();
@@ -270,6 +276,7 @@ export async function createMenuItem(input: {
       category: input.category,
       price: Math.trunc(input.price),
       description: input.description?.trim() || null,
+      activeDays: serializeActiveDays(input.activeDays),
       sortOrder: (last._max.sortOrder ?? 0) + 1,
       options: {
         create: options.map((o, index) => ({
@@ -291,6 +298,7 @@ export async function updateMenuItem(
     price: number;
     available: boolean;
     description?: string | null;
+    activeDays?: number[] | null;
     options?: { name: string; price: number }[];
   },
 ) {
@@ -327,6 +335,9 @@ export async function updateMenuItem(
         price: Math.trunc(input.price),
         available: input.available,
         description: input.description?.trim() || null,
+        ...(input.activeDays !== undefined
+          ? { activeDays: serializeActiveDays(input.activeDays) }
+          : {}),
         sortOrder,
         options: {
           create: options.map((o, index) => ({

@@ -11,7 +11,10 @@ import {
 } from "@bbspos/db";
 import {
   isLunchItem,
+  isMenuItemActiveOnWeekday,
   OrderStatus,
+  PROMOS_CATEGORY_KEY,
+  zonedWeekday,
   type CartItem,
   type Catalog,
 } from "@bbspos/types";
@@ -123,13 +126,19 @@ export async function getPosCatalog(): Promise<Catalog> {
     toppings,
     menuItems: menuItems.map(toMenuItemView),
     cartaItems: cartaItems.map(toMenuItemView),
-    categories: categories.map((c) => ({
-      key: c.key,
-      name: c.name,
-      iconName: c.iconName,
-      color: c.color,
-      imageUrl: c.imageUrl,
-    })),
+    categories: categories
+      .filter(
+        (c) =>
+          c.key !== PROMOS_CATEGORY_KEY ||
+          cartaItems.some((item) => item.category === PROMOS_CATEGORY_KEY),
+      )
+      .map((c) => ({
+        key: c.key,
+        name: c.name,
+        iconName: c.iconName,
+        color: c.color,
+        imageUrl: c.imageUrl,
+      })),
   };
 }
 
@@ -232,9 +241,24 @@ export async function createPosOrder(
         },
       };
     }
-    const unitPrice = item.optionId
-      ? optionById.get(item.optionId)?.price
-      : menuItemById.get(item.menuItemId)?.price;
+    const dbItem = menuItemById.get(item.menuItemId);
+    if (
+      !dbItem ||
+      !dbItem.available ||
+      !isMenuItemActiveOnWeekday(dbItem.activeDays, zonedWeekday())
+    ) {
+      throw new Error("El producto no está disponible hoy.");
+    }
+    let unitPrice: number | undefined;
+    if (item.optionId) {
+      const option = optionById.get(item.optionId);
+      if (!option || option.menuItemId !== dbItem.id) {
+        throw new Error("PRECIO_INVALIDO");
+      }
+      unitPrice = option.price;
+    } else {
+      unitPrice = dbItem.price;
+    }
     if (unitPrice === undefined || unitPrice <= 0) {
       throw new Error("PRECIO_INVALIDO");
     }

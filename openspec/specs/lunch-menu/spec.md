@@ -8,7 +8,7 @@ Define el catálogo de platos del restaurante con una sección dedicada a "Almue
 
 ### Requirement: Gestión de platos con sección y precio fijo
 
-El sistema SHALL mantener un catálogo de platos, cada uno con nombre, sección/categoría (por defecto `ALMUERZO`), precio fijo en bolivianos, una descripción opcional, un conjunto opcional de variantes de precio y disponibilidad, y SHALL permitir al admin crear, editar, activar/desactivar y eliminar platos desde la gestión del menú. La gestión del menú del admin SHALL presentar los platos separados en dos bloques: **Almuerzos** (sección `ALMUERZO`, donde opera la bandera del Menú del Día) y **Platos a la carta** (las categorías activas de la carta, tomadas del catálogo de categorías administrable). El alta desde el bloque de almuerzos SHALL crear platos en la sección `ALMUERZO`; el alta desde el bloque de carta SHALL permitir elegir únicamente entre las categorías de la carta activas; la edición SHALL permitir mover un plato entre el bloque de almuerzos y cualquier categoría activa de la carta. Para un plato con variantes, cada variante SHALL tener su propio precio y el precio de exhibición del plato SHALL ser el menor de sus variantes. El sistema SHALL impedir asignar a un plato una categoría de la carta que esté desactivada o que no exista en el catálogo.
+El sistema SHALL mantener un catálogo de platos, cada uno con nombre, sección/categoría (por defecto `ALMUERZO`), precio fijo en bolivianos, una descripción opcional, un conjunto opcional de variantes de precio y disponibilidad, un conjunto opcional de días de la semana de vigencia (`activeDays`), y SHALL permitir al admin crear, editar, activar/desactivar y eliminar platos desde la gestión del menú. La gestión del menú del admin SHALL presentar los platos separados en dos bloques: **Almuerzos** (sección `ALMUERZO`, donde opera la bandera del Menú del Día) y **Platos a la carta** (las categorías activas de la carta, tomadas del catálogo de categorías administrable, incluida `PROMOS` cuando esté activa). El alta desde el bloque de almuerzos SHALL crear platos en la sección `ALMUERZO`; el alta desde el bloque de carta SHALL permitir elegir únicamente entre las categorías de la carta activas; la edición SHALL permitir mover un plato entre el bloque de almuerzos y cualquier categoría activa de la carta. Para un plato con variantes, cada variante SHALL tener su propio precio y el precio de exhibición del plato SHALL ser el menor de sus variantes. El sistema SHALL impedir asignar a un plato una categoría de la carta que esté desactivada o que no exista en el catálogo.
 
 #### Scenario: Admin crea un plato
 
@@ -50,6 +50,56 @@ El sistema SHALL mantener un catálogo de platos, cada uno con nombre, sección/
 - **WHEN** el admin intenta asignar un plato a una categoría de la carta desactivada o inexistente en el catálogo
 - **THEN** el sistema rechaza la asignación y el plato conserva su sección/`ALMUERZO` anterior
 
+### Requirement: Vigencia de platos por día de la semana
+
+El sistema SHALL permitir configurar en cada plato de la carta los días de la semana en que se ofrece mediante `activeDays`, almacenado como una lista de días ISO separados por coma (`1` lunes … `7` domingo). Un valor vacío o nulo, o la selección de los siete días, SHALL significar que el plato se ofrece todos los días. El editor de platos del admin SHALL mostrar un selector de lunes a domingo para cualquier plato de la carta y SHALL exigir al menos un día seleccionado; la fila del plato en la gestión del menú SHALL indicar los días cuando la vigencia esté restringida a menos de siete días. La vigencia SHALL evaluarse con la fecha local del negocio en `America/La_Paz`, de modo que un plato solo se ofrezca durante los días configurados.
+
+#### Scenario: Admin restringe un plato a ciertos días
+
+- **WHEN** el admin edita un plato de la carta y selecciona por ejemplo solo jueves
+- **THEN** el plato se guarda con `activeDays` en `4`, la fila muestra que aplica solo el jueves y el plato solo se ofrece los jueves
+
+#### Scenario: Todos los días se guarda sin restricción
+
+- **WHEN** el admin selecciona los siete días o deja el plato con vigencia completa
+- **THEN** el sistema guarda la vigencia como vacía/nula y el plato se ofrece todos los días
+
+#### Scenario: Sin días seleccionados no se guarda
+
+- **WHEN** el admin intenta guardar un plato sin ningún día seleccionado
+- **THEN** el sistema rechaza el guardado y conserva la vigencia anterior
+
+#### Scenario: La vigencia usa la fecha local del negocio
+
+- **WHEN** se evalúa si un plato está vigente en un instante cercano al cambio de día
+- **THEN** el día de la semana se calcula en `America/La_Paz`, no en la zona horaria del servidor ni del navegador
+
+### Requirement: Promociones y categoría PROMOS
+
+El sistema SHALL mantener la categoría `PROMOS` para ofrecer promociones configurables desde el panel del admin. El admin SHALL poder crear, editar, activar/desactivar y eliminar promociones como platos de la categoría `PROMOS`, con nombre, descripción opcional, precio, variantes opcionales con precio propio y días de vigencia (`activeDays`); no SHALL existir una restricción de contenido o de días que limite las promociones del admin a una promo predefinida. Las promociones SHALL ofrecerse en las terminales de cajero y mesero y en el catálogo público de la tienda únicamente cuando estén disponibles y el día local actual en `America/La_Paz` esté incluido en su vigencia, y las variantes se cobrarán a su precio propio.
+
+La semilla inicial SHALL crear de forma idempotente la categoría `PROMOS` (nombre "Promos", ícono `Sparkles`, color `#F43F5E`, visible en la barra) y la promoción de los jueves "2 Milanesas de Pollo" a 60 Bs con vigencia `activeDays = '4'` y tres variantes a 60 Bs: "2 Napolitanas", "2 Milapizzas" y "Mixta (1 Napolitana + 1 Milapizza)".
+
+#### Scenario: Promo visible solo en su día
+
+- **WHEN** es jueves en `America/La_Paz` y la promo de los jueves está disponible
+- **THEN** la categoría `PROMOS` y la promo aparecen en las terminales y en la tienda con sus tres variantes a 60 Bs
+
+#### Scenario: Promo oculta fuera de su día
+
+- **WHEN** es viernes en `America/La_Paz`
+- **THEN** la promo de los jueves no se ofrece en las terminales ni en la tienda y la categoría `PROMOS` se oculta si no tiene otras promociones vigentes ese día
+
+#### Scenario: Admin crea otra promo libremente
+
+- **WHEN** el admin crea un plato en la categoría `PROMOS` con cualquier nombre, precio, variantes y días de vigencia
+- **THEN** el sistema la guarda y la ofrece según esos datos sin limitarla a la promo inicial ni a un día predefinido
+
+#### Scenario: Semilla idempotente de promociones
+
+- **WHEN** la migración se ejecuta sobre una base donde la categoría `PROMOS` o la promo de los jueves ya existen
+- **THEN** no se duplican ni se sobrescriben los cambios hechos por el admin
+
 ### Requirement: Menú del Día por jornada con auto-reset diario
 
 El sistema SHALL mantener una bandera de Menú del Día por plato (`enMenuDelDia`) vigente únicamente para la jornada en que fue activada, de modo que al cambiar la fecha la bandera deje de aplicar automáticamente, sin limpieza manual ni procesos en segundo plano. La bandera SHALL estar disponible únicamente para platos de la categoría `ALMUERZO`.
@@ -76,7 +126,7 @@ El sistema SHALL mantener una bandera de Menú del Día por plato (`enMenuDelDia
 
 ### Requirement: Entrega de la carta fija a las terminales
 
-El sistema SHALL entregar a las terminales de mesero y cajero —y al catálogo público de la tienda— únicamente los platos disponibles de la carta (aquellos cuya categoría está activa en el catálogo de categorías y es distinta de `ALMUERZO`), cada uno con su nombre, descripción, categoría, precio (el menor de sus variantes si las tiene) y sus variantes; los platos de la carta no dependen de la bandera de Menú del Día y SHALL permanecer disponibles todas las jornadas mientras su categoría permanezca activa. Al desactivar una categoría de la carta, sus platos SHALL dejar de entregarse a las terminales y dejar de consultarse, sin eliminarse del catálogo.
+El sistema SHALL entregar a las terminales de mesero y cajero —y al catálogo público de la tienda— únicamente los platos disponibles de la carta (aquellos cuya categoría está activa en el catálogo de categorías y es distinta de `ALMUERZO`) que además estén vigentes para el día local actual en `America/La_Paz` según su `activeDays`, cada uno con su nombre, descripción, categoría, precio (el menor de sus variantes si las tiene) y sus variantes; los platos de la carta no dependen de la bandera de Menú del Día y SHALL permanecer disponibles todos los días de su vigencia mientras su categoría permanezca activa. La categoría `PROMOS` SHALL entregarse solo cuando tenga al menos un plato disponible y vigente para el día actual. Al desactivar una categoría de la carta, sus platos SHALL dejar de entregarse a las terminales y dejar de consultarse, sin eliminarse del catálogo.
 
 #### Scenario: La terminal muestra la carta
 
@@ -97,6 +147,16 @@ El sistema SHALL entregar a las terminales de mesero y cajero —y al catálogo 
 
 - **WHEN** el admin desactiva una categoría de la carta con platos
 - **THEN** esos platos dejan de entregarse a las terminales y al catálogo público hasta que la categoría vuelva a activarse
+
+#### Scenario: Plato fuera de su día no se entrega
+
+- **WHEN** un plato de la carta tiene `activeDays` que no incluye el día local actual en `America/La_Paz`
+- **THEN** el plato no se entrega a las terminales ni al catálogo público, aunque esté disponible y su categoría esté activa
+
+#### Scenario: Categoría PROMOS sin promos vigentes
+
+- **WHEN** la categoría `PROMOS` está activa pero ninguna de sus promos disponibles está vigente para el día local actual
+- **THEN** la categoría `PROMOS` no aparece en la barra del cajero, las pestañas del mesero ni el catálogo público
 
 ### Requirement: Entrega del Menú del Día a las terminales
 

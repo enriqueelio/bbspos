@@ -41,6 +41,7 @@ async function tryPrintComanda(orderId: string, openDrawer = false) {
       {
         seq: full.seq,
         daySeq: full.daySeq,
+        tableLabel: full.tableLabel,
         customerName: full.customerName,
         notes: full.notes,
         deliveryType: full.deliveryType,

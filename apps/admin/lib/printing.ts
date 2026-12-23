@@ -262,6 +262,7 @@ type ComandaDeliveryType = "MESA" | "LLEVAR" | "DELIVERY";
 interface ComandaOrder {
   seq: number | null;
   daySeq: number | null;
+  tableLabel?: string | null;
   customerName: string | null;
   notes: string | null;
   deliveryType: ComandaDeliveryType | null;
@@ -357,6 +358,9 @@ export function formatComanda(order: ComandaOrder): string {
   lines.push(centered(`COMANDA #${String(order.daySeq ?? order.seq ?? 0).padStart(5, "0")}`));
   lines.push(repeat("=", WIDTH));
 
+  if (order.tableLabel) {
+    lines.push(...wrap(`Mesa: ${order.tableLabel}`, WIDTH));
+  }
   if (order.customerName) {
     lines.push(...wrap(`Cliente: ${order.customerName}`, WIDTH));
   }

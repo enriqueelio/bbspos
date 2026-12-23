@@ -16,6 +16,7 @@ export type ReprintOrderOption = {
   seq: number | null;
   daySeq: number | null;
   customerName: string | null;
+  tableLabel?: string | null;
   createdAt: string;
 };
 
@@ -132,7 +133,9 @@ export function SettingsMenu({
                       #{formatOrderCode(o.daySeq ?? o.seq)}
                     </span>
                     <span className="min-w-0 flex-1 truncate text-xs font-bold text-primary">
-                      {o.customerName ?? "Sin nombre"}
+                      {o.tableLabel
+                        ? `${o.tableLabel}${o.customerName ? ` · ${o.customerName}` : ""}`
+                        : o.customerName ?? "Sin nombre"}
                     </span>
                     <span className="shrink-0 text-[10px] tabular-nums text-slate-400">
                       {hora24h(o.createdAt)}

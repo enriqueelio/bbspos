@@ -627,6 +627,8 @@ export interface Order {
   daySeq?: number | null;
   status: OrderStatus;
   customerName: string | null;
+  /** Mesa o identificador del lugar (p.ej. "Mesa 4"), separado del cliente. */
+  tableLabel?: string | null;
   notes?: string | null;
   customerId?: string | null;
   orderType?: OrderType;

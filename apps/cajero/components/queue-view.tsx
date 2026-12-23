@@ -882,6 +882,15 @@ function OrderCard({
             // El punto rojo de demora se reemplazó por el propio texto del
             // ticket en rojo (arriba): menos ruido visual en la tarjeta.
               ) : null}
+            {!inReservas && order.tableLabel && (
+              <span
+                className={`truncate rounded bg-primary/15 px-1.5 py-0.5 font-black text-primary ${
+                  compact ? "text-sm" : "text-lg"
+                }`}
+              >
+                {order.tableLabel}
+              </span>
+            )}
             {!inReservas && order.customerName && (
               <span
                 className={`truncate font-black ${
@@ -948,6 +957,15 @@ function OrderCard({
             >
               #{formatOrderCode(ticketOf(order))}
             </CardTitle>
+            {order.tableLabel && (
+              <span
+                className={`min-w-0 truncate rounded bg-primary/15 px-1.5 py-0.5 font-black text-primary ${
+                  compact ? "text-sm" : "text-2xl"
+                }`}
+              >
+                {order.tableLabel}
+              </span>
+            )}
             {order.customerName && (
               <span
                 className={`min-w-0 truncate font-black ${
@@ -1638,8 +1656,9 @@ export function QueueView({
     ? ordered.filter((order) => {
         const code = formatOrderCode(ticketOf(order)).toLowerCase();
         const name = order.customerName?.toLowerCase() ?? "";
+        const table = order.tableLabel?.toLowerCase() ?? "";
         const hour = (order.scheduledFor ? horaReserva(order) : horaCreacion(order)).toLowerCase();
-        return code.includes(q) || name.includes(q) || hour.includes(q);
+        return code.includes(q) || name.includes(q) || table.includes(q) || hour.includes(q);
       })
     : ordered;
 

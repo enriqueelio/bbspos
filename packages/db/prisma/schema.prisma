@@ -248,6 +248,7 @@ model Order {
   daySeq               Int?
   status               OrderStatus      @default(RECIBIDO)
   customerName         String?
+  tableLabel           String?
   deliveryType         DeliveryType?
   notes                String?
   // Reserva: hora pactada de entrega. Mientras scheduledFor esté seteado y

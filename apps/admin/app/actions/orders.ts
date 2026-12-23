@@ -249,6 +249,7 @@ export async function reprintOrder(orderId: string): Promise<string> {
     formatComanda({
       seq: order.seq,
       daySeq: order.daySeq,
+      tableLabel: order.tableLabel,
       customerName: order.customerName,
       notes: order.notes,
       deliveryType: order.deliveryType,

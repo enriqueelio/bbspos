@@ -29,6 +29,7 @@ function toPlainOrder(order: {
   daySeq: number | null;
   status: string;
   customerName: string | null;
+  tableLabel: string | null;
   deliveryType: string | null;
   notes: string | null;
   customerId: string | null;
@@ -70,6 +71,7 @@ function toPlainOrder(order: {
     daySeq: order.daySeq,
     status: order.status as Order["status"],
     customerName: order.customerName,
+    tableLabel: order.tableLabel,
     orderType:
       (order.deliveryType as Order["orderType"]) ?? OrderType.LLEVAR,
     notes: order.notes,
@@ -189,6 +191,7 @@ async function getPrintableOrders(): Promise<ReprintOrderOption[]> {
       seq: true,
       daySeq: true,
       customerName: true,
+      tableLabel: true,
       createdAt: true,
     },
     take: 30,
@@ -198,6 +201,7 @@ async function getPrintableOrders(): Promise<ReprintOrderOption[]> {
     seq: r.seq,
     daySeq: r.daySeq,
     customerName: r.customerName,
+    tableLabel: r.tableLabel,
     createdAt: r.createdAt.toISOString(),
   }));
 }

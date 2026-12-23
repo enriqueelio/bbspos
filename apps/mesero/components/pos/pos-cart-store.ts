@@ -1,14 +1,15 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
-import type {
-  BobaType,
-  CartItem,
-  CartTopping,
-  CategoryKey,
-  Flavor,
+import { useEffect, useSyncExternalStore } from "react";
+import {
   FlavorCategory,
-  Size,
+  type BobaType,
+  type CartItem,
+  type CartTopping,
+  type CategoryKey,
+  type Flavor,
+  type FlavorCategory as FlavorCategoryType,
+  type Size,
 } from "@bbspos/types";
 
 export type PosDeliveryType = "MESA" | "LLEVAR";
@@ -16,7 +17,7 @@ export type PosDeliveryType = "MESA" | "LLEVAR";
 export interface AddPosItemInput {
   size: Size;
   flavor: Flavor;
-  category: FlavorCategory;
+  category: FlavorCategoryType;
   bobaType: BobaType;
   unitPrice: number;
   toppings: CartTopping[];
@@ -26,85 +27,394 @@ export interface AddPosMenuItemInput {
   menuItemId: string;
   name: string;
   category: CategoryKey;
-  /** Nombre de la categoría (Category.name), para la UI del ticket. */
   categoryName: string;
   unitPrice: number;
-  /** Id de la variante (MenuItemOption) elegida, p.ej. un tamaño de alitas.
-   *  El server lo usa para recalcular el precio sin confiar en unitPrice. */
   optionId?: string | null;
   optionName: string | null;
-  /** Detalle elegido por el cajero (p.ej. salsas de las Alitas Mixtas); se
-   *  imprime en la comanda y se guarda en el pedido. */
   detail?: string | null;
 }
 
 export interface PosCartSnapshot {
   items: CartItem[];
   customerName: string;
+  tableLabel: string;
+  deliveryType: PosDeliveryType | "";
+  recovered: boolean;
+}
+
+interface StoredCartFields {
+  items: CartItem[];
+  customerName: string;
+  tableLabel: string;
   deliveryType: PosDeliveryType | "";
 }
 
-const listeners = new Set<() => void>();
+interface InternalSnapshot extends PosCartSnapshot {
+  ownerId: string | null;
+}
+
+interface StoredCartPayload extends StoredCartFields {
+  version: 1;
+  ownerId: string;
+}
 
 const STORAGE_KEY = "bbspos-pos-cart";
+const STORAGE_VERSION = 1;
+const EMPTY_FIELDS: StoredCartFields = {
+  items: [],
+  customerName: "",
+  tableLabel: "",
+  deliveryType: "",
+};
+const EMPTY_SNAPSHOT: InternalSnapshot = {
+  ownerId: null,
+  ...EMPTY_FIELDS,
+  recovered: false,
+};
 
-// Los ítems guardados antes de la unión discriminada no traen `kind`: eran
-// siempre bebidas. Se normalizan a "DRINK" para que las sesiones previas
-// sigan funcionando sin perder el carrito.
-function normalizeStoredItem(item: unknown): CartItem | null {
-  if (!item || typeof item !== "object") return null;
-  const raw = item as Record<string, unknown>;
-  if (raw.kind === "MENU_ITEM") {
-    return {
-      ...(raw as object),
-      optionId: "optionId" in raw ? raw.optionId : null,
-      optionName: "optionName" in raw ? raw.optionName : null,
-      detail: "detail" in raw ? raw.detail : null,
-    } as CartItem;
-  }
-  return { kind: "DRINK", ...(raw as object) } as CartItem;
+const FLAVOR_CATEGORIES = new Set<string>(Object.values(FlavorCategory));
+
+const listeners = new Set<() => void>();
+let activeOwnerId: string | null = null;
+let hydratedOwnerId: string | null = null;
+let snapshot: InternalSnapshot = EMPTY_SNAPSHOT;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function loadFromStorage(): Partial<PosCartSnapshot> {
-  if (typeof window === "undefined") return {};
+function storedKey(ownerId: string): string {
+  return `${STORAGE_KEY}:${ownerId}`;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value : null;
+}
+
+function optionalString(value: unknown): string | null | undefined {
+  if (value === undefined || value === null) return null;
+  return typeof value === "string" ? value : undefined;
+}
+
+function nonNegativeNumber(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? value
+    : null;
+}
+
+function positiveQuantity(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const quantity = Math.trunc(value);
+  return quantity >= 1 ? quantity : null;
+}
+
+function normalizeTopping(raw: unknown): CartTopping | null {
+  if (!isRecord(raw)) return null;
+  const id = nonEmptyString(raw.id);
+  const name = nonEmptyString(raw.name);
+  const price = nonNegativeNumber(raw.price);
+  if (!id || !name || price === null) return null;
+  return { id, name, price };
+}
+
+function normalizeDrink(raw: Record<string, unknown>): CartItem | null {
+  if (raw.kind !== undefined && raw.kind !== "DRINK") return null;
+  if (!isRecord(raw.size) || !isRecord(raw.flavor) || !isRecord(raw.bobaType)) {
+    return null;
+  }
+  const id = nonEmptyString(raw.id);
+  const sizeId = nonEmptyString(raw.size.id);
+  const sizeName = nonEmptyString(raw.size.name);
+  const flavorId = nonEmptyString(raw.flavor.id);
+  const flavorName = nonEmptyString(raw.flavor.name);
+  const bobaId = nonEmptyString(raw.bobaType.id);
+  const bobaName = nonEmptyString(raw.bobaType.name);
+  const category =
+    typeof raw.category === "string" && FLAVOR_CATEGORIES.has(raw.category)
+      ? (raw.category as FlavorCategoryType)
+      : null;
+  const unitPrice = nonNegativeNumber(raw.unitPrice);
+  const quantity = positiveQuantity(raw.quantity);
+
+  if (
+    !id ||
+    !sizeId ||
+    !sizeName ||
+    !flavorId ||
+    !flavorName ||
+    !bobaId ||
+    !bobaName ||
+    !category ||
+    unitPrice === null ||
+    quantity === null ||
+    !Array.isArray(raw.flavor.categories) ||
+    !Array.isArray(raw.toppings)
+  ) {
+    return null;
+  }
+
+  const flavorCategories = raw.flavor.categories.filter(
+    (value): value is FlavorCategoryType =>
+      typeof value === "string" && FLAVOR_CATEGORIES.has(value),
+  );
+  if (flavorCategories.length === 0) return null;
+
+  const toppings: CartTopping[] = [];
+  for (const rawTopping of raw.toppings) {
+    const topping = normalizeTopping(rawTopping);
+    if (!topping) return null;
+    toppings.push(topping);
+  }
+
+  const size: Size = {
+    id: sizeId,
+    name: sizeName,
+    oz:
+      typeof raw.size.oz === "number" && Number.isFinite(raw.size.oz)
+        ? raw.size.oz
+        : 0,
+    available: raw.size.available !== false,
+    imageUrl:
+      typeof raw.size.imageUrl === "string" ? raw.size.imageUrl : null,
+  };
+  const flavor: Flavor = {
+    id: flavorId,
+    name: flavorName,
+    categories: flavorCategories,
+    available: raw.flavor.available !== false,
+    imageUrl:
+      typeof raw.flavor.imageUrl === "string" ? raw.flavor.imageUrl : null,
+  };
+  const bobaType: BobaType = {
+    id: bobaId,
+    name: bobaName,
+    kind: raw.bobaType.kind === "POPPING" ? "POPPING" : "TAPIOCA",
+    available: raw.bobaType.available !== false,
+    imageUrl:
+      typeof raw.bobaType.imageUrl === "string"
+        ? raw.bobaType.imageUrl
+        : null,
+  };
+
+  return {
+    kind: "DRINK",
+    id,
+    size,
+    flavor,
+    category,
+    bobaType,
+    unitPrice,
+    toppings,
+    quantity,
+  };
+}
+
+function normalizeMenuItem(raw: Record<string, unknown>): CartItem | null {
+  const id = nonEmptyString(raw.id);
+  const menuItemId = nonEmptyString(raw.menuItemId);
+  const name = nonEmptyString(raw.name);
+  const category = nonEmptyString(raw.category);
+  const unitPrice = nonNegativeNumber(raw.unitPrice);
+  const quantity = positiveQuantity(raw.quantity);
+  const optionId = optionalString(raw.optionId);
+  const optionName = optionalString(raw.optionName);
+  const detail = optionalString(raw.detail);
+
+  if (
+    !id ||
+    !menuItemId ||
+    !name ||
+    !category ||
+    category === "ALMUERZO" ||
+    unitPrice === null ||
+    quantity === null ||
+    optionId === undefined ||
+    optionName === undefined ||
+    detail === undefined
+  ) {
+    return null;
+  }
+
+  const categoryName = nonEmptyString(raw.categoryName) ?? category;
+
+  return {
+    kind: "MENU_ITEM",
+    id,
+    menuItemId,
+    name,
+    category,
+    categoryName,
+    unitPrice,
+    optionId,
+    optionName,
+    detail,
+    quantity,
+  };
+}
+
+function normalizeStoredItem(raw: unknown): CartItem | null {
+  if (!isRecord(raw)) return null;
+  if (raw.kind === "MENU_ITEM") return normalizeMenuItem(raw);
+  if (raw.kind === "DRINK" || raw.kind === undefined) {
+    return normalizeDrink(raw);
+  }
+  return null;
+}
+
+function parseStoredFields(
+  raw: string,
+  ownerId: string,
+  allowLegacy: boolean,
+): StoredCartFields | null {
+  let parsed: unknown;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as Partial<PosCartSnapshot>;
-    return parsed;
+    parsed = JSON.parse(raw);
   } catch {
-    return {};
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+
+  let data: Record<string, unknown>;
+  if ("version" in parsed) {
+    if (parsed.version !== STORAGE_VERSION || parsed.ownerId !== ownerId) {
+      return null;
+    }
+    data = parsed;
+  } else if (allowLegacy) {
+    data = parsed;
+  } else {
+    return null;
+  }
+
+  if (!Array.isArray(data.items)) return null;
+
+  const items = data.items
+    .map(normalizeStoredItem)
+    .filter((item): item is CartItem => Boolean(item));
+
+  return {
+    items,
+    customerName:
+      typeof data.customerName === "string" ? data.customerName : "",
+    tableLabel: typeof data.tableLabel === "string" ? data.tableLabel : "",
+    deliveryType: data.deliveryType === "MESA" ? "MESA" : "",
+  };
+}
+
+function readStoredState(
+  ownerId: string,
+): StoredCartFields & { migratedLegacy: boolean } {
+  if (typeof window === "undefined") {
+    return { ...EMPTY_FIELDS, migratedLegacy: false };
+  }
+
+  let ownRaw: string | null = null;
+  let legacyRaw: string | null = null;
+  try {
+    ownRaw = window.localStorage.getItem(storedKey(ownerId));
+    if (ownRaw === null) {
+      legacyRaw = window.localStorage.getItem(STORAGE_KEY);
+    }
+  } catch {
+    return { ...EMPTY_FIELDS, migratedLegacy: false };
+  }
+
+  if (ownRaw !== null) {
+    const parsed = parseStoredFields(ownRaw, ownerId, false);
+    return { ...(parsed ?? EMPTY_FIELDS), migratedLegacy: false };
+  }
+
+  if (legacyRaw === null) {
+    return { ...EMPTY_FIELDS, migratedLegacy: false };
+  }
+
+  const parsed = parseStoredFields(legacyRaw, ownerId, true);
+  if (!parsed) return { ...EMPTY_FIELDS, migratedLegacy: false };
+  return { ...parsed, migratedLegacy: true };
+}
+
+function writeStoredState(ownerId: string, fields: StoredCartFields): boolean {
+  if (typeof window === "undefined") return false;
+  const key = storedKey(ownerId);
+  const hasData =
+    fields.items.length > 0 ||
+    fields.customerName.length > 0 ||
+    fields.tableLabel.length > 0 ||
+    fields.deliveryType.length > 0;
+
+  try {
+    if (!hasData) {
+      window.localStorage.removeItem(key);
+      return true;
+    }
+    const payload: StoredCartPayload = {
+      version: STORAGE_VERSION,
+      ownerId,
+      ...fields,
+    };
+    window.localStorage.setItem(key, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
   }
 }
 
-function persistState() {
+function removeStoredKey(key: string) {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+    window.localStorage.removeItem(key);
   } catch {
     // Almacenamiento no disponible: se ignora.
   }
 }
 
-const stored = loadFromStorage();
-let items: CartItem[] = Array.isArray(stored.items)
-  ? stored.items
-      .map(normalizeStoredItem)
-      .filter((i): i is CartItem => Boolean(i))
-  : [];
-let customerName =
-  typeof stored.customerName === "string" ? stored.customerName : "";
-// El tipo de entrega arranca sin ninguno preseleccionado; el cliente/mesero
-// elige "Para mesa" o "Para llevar" (o se toma por defecto al enviar).
-let deliveryType: PosDeliveryType | "" = "";
-let snapshot: PosCartSnapshot = { items, customerName, deliveryType };
+function currentFields(): StoredCartFields {
+  return {
+    items: snapshot.items,
+    customerName: snapshot.customerName,
+    tableLabel: snapshot.tableLabel,
+    deliveryType: snapshot.deliveryType,
+  };
+}
+
+function persistSnapshot() {
+  if (!activeOwnerId) return;
+  writeStoredState(activeOwnerId, currentFields());
+}
 
 function emit() {
-  snapshot = { items, customerName, deliveryType };
   for (const listener of listeners) listener();
 }
 
-export function addPosItem(input: AddPosItemInput, quantity = 1) {
+function setSnapshot(next: InternalSnapshot, persist = true) {
+  snapshot = next;
+  if (persist) persistSnapshot();
+  emit();
+}
+
+function bindOwner(ownerId: string) {
+  if (!ownerId) return;
+  if (activeOwnerId === ownerId && hydratedOwnerId === ownerId) return;
+
+  activeOwnerId = ownerId;
+  hydratedOwnerId = ownerId;
+
+  const loaded = readStoredState(ownerId);
+  const { migratedLegacy, ...fields } = loaded;
+  if (migratedLegacy) {
+    if (writeStoredState(ownerId, fields)) removeStoredKey(STORAGE_KEY);
+  }
+
+  snapshot = {
+    ownerId,
+    ...fields,
+    recovered: fields.items.length > 0,
+  };
+  emit();
+}
+
+function addPosItem(input: AddPosItemInput, quantity = 1) {
+  if (!activeOwnerId) return;
   const qty = Math.max(1, Math.trunc(quantity));
   const toppingKey = input.toppings
     .map((t) => t.id)
@@ -117,96 +427,91 @@ export function addPosItem(input: AddPosItemInput, quantity = 1) {
     input.bobaType.name,
     toppingKey,
   ].join("-");
-  const existing = items.find((i) => i.id === id);
-  if (existing) {
-    items = items.map((i) =>
-      i.id === id ? { ...i, quantity: i.quantity + qty } : i,
-    );
-  } else {
-    const item: CartItem = {
-      kind: "DRINK",
-      id,
-      size: input.size,
-      flavor: input.flavor,
-      category: input.category,
-      bobaType: input.bobaType,
-      unitPrice: input.unitPrice,
-      toppings: input.toppings,
-      quantity: qty,
-    };
-    items = [...items, item];
-  }
-  emit();
-  persistState();
+  const items = snapshot.items.some((item) => item.id === id)
+    ? snapshot.items.map((item) =>
+        item.id === id ? { ...item, quantity: item.quantity + qty } : item,
+      )
+    : [
+        ...snapshot.items,
+        {
+          kind: "DRINK",
+          id,
+          size: input.size,
+          flavor: input.flavor,
+          category: input.category,
+          bobaType: input.bobaType,
+          unitPrice: input.unitPrice,
+          toppings: input.toppings,
+          quantity: qty,
+        } satisfies CartItem,
+      ];
+  setSnapshot({ ...snapshot, items });
 }
 
-export function addPosMenuItem(input: AddPosMenuItemInput) {
+function addPosMenuItem(input: AddPosMenuItemInput) {
+  if (!activeOwnerId) return;
   const id = `menu-item-${input.menuItemId}-${input.optionName ?? ""}-${
     input.detail ?? ""
   }`;
-  const existing = items.find((i) => i.id === id);
-  if (existing) {
-    items = items.map((i) =>
-      i.id === id ? { ...i, quantity: i.quantity + 1 } : i,
-    );
-  } else {
-    const item: CartItem = {
-      kind: "MENU_ITEM",
-      id,
-      menuItemId: input.menuItemId,
-      name: input.name,
-      category: input.category,
-      categoryName: input.categoryName,
-      unitPrice: input.unitPrice,
-      optionId: input.optionId ?? null,
-      optionName: input.optionName,
-      detail: input.detail ?? null,
-      quantity: 1,
-    };
-    items = [...items, item];
-  }
-  emit();
-  persistState();
+  const items = snapshot.items.some((item) => item.id === id)
+    ? snapshot.items.map((item) =>
+        item.id === id ? { ...item, quantity: item.quantity + 1 } : item,
+      )
+    : [
+        ...snapshot.items,
+        {
+          kind: "MENU_ITEM",
+          id,
+          menuItemId: input.menuItemId,
+          name: input.name,
+          category: input.category,
+          categoryName: input.categoryName,
+          unitPrice: input.unitPrice,
+          optionId: input.optionId ?? null,
+          optionName: input.optionName,
+          detail: input.detail ?? null,
+          quantity: 1,
+        } satisfies CartItem,
+      ];
+  setSnapshot({ ...snapshot, items });
 }
 
-export function updatePosQuantity(id: string, quantity: number) {
-  items = items.map((i) =>
-    i.id === id ? { ...i, quantity: Math.max(1, quantity) } : i,
+function updatePosQuantity(id: string, quantity: number) {
+  if (!activeOwnerId) return;
+  const items = snapshot.items.map((item) =>
+    item.id === id
+      ? { ...item, quantity: Math.max(1, Math.trunc(quantity)) }
+      : item,
   );
-  emit();
-  persistState();
+  setSnapshot({ ...snapshot, items });
 }
 
-export function removePosItem(id: string) {
-  items = items.filter((i) => i.id !== id);
-  emit();
-  persistState();
+function removePosItem(id: string) {
+  if (!activeOwnerId) return;
+  const items = snapshot.items.filter((item) => item.id !== id);
+  setSnapshot({ ...snapshot, items });
 }
 
-export function setPosCustomerName(name: string) {
-  customerName = name;
-  emit();
-  persistState();
+function setPosCustomerName(name: string) {
+  if (!activeOwnerId) return;
+  setSnapshot({ ...snapshot, customerName: name });
 }
 
-export function setPosDeliveryType(type: PosDeliveryType) {
-  deliveryType = type;
-  emit();
-  persistState();
+function setPosTableLabel(label: string) {
+  if (!activeOwnerId) return;
+  setSnapshot({ ...snapshot, tableLabel: label });
 }
 
-export function clearPosCart() {
-  items = [];
-  customerName = "";
-  deliveryType = "";
+function dismissRecovered() {
+  if (!snapshot.recovered) return;
+  setSnapshot({ ...snapshot, recovered: false }, false);
+}
+
+function clearPosCart() {
+  if (!activeOwnerId) return;
+  snapshot = { ...snapshot, ...EMPTY_FIELDS, recovered: false };
+  removeStoredKey(storedKey(activeOwnerId));
   emit();
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.removeItem(STORAGE_KEY);
-    } catch {
-      // Almacenamiento no disponible: se ignora.
-    }
-  }
 }
 
 function subscribe(listener: () => void) {
@@ -216,16 +521,39 @@ function subscribe(listener: () => void) {
   };
 }
 
-export function usePosCart() {
-  const state = useSyncExternalStore(subscribe, () => snapshot, () => snapshot);
+function getClientSnapshot() {
+  return snapshot;
+}
+
+function getServerSnapshot() {
+  return EMPTY_SNAPSHOT;
+}
+
+export function usePosCart(ownerId: string) {
+  useEffect(() => {
+    bindOwner(ownerId);
+  }, [ownerId]);
+
+  const store = useSyncExternalStore(
+    subscribe,
+    getClientSnapshot,
+    getServerSnapshot,
+  );
+  const state = store.ownerId === ownerId ? store : EMPTY_SNAPSHOT;
+
   return {
-    ...state,
+    items: state.items,
+    customerName: state.customerName,
+    tableLabel: state.tableLabel,
+    deliveryType: state.deliveryType,
+    recovered: state.recovered,
+    dismissRecovered,
     addItem: addPosItem,
     addMenuItem: addPosMenuItem,
     updateQuantity: updatePosQuantity,
     removeItem: removePosItem,
     setCustomerName: setPosCustomerName,
-    setDeliveryType: setPosDeliveryType,
+    setTableLabel: setPosTableLabel,
     clear: clearPosCart,
   };
 }

@@ -22,6 +22,7 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   userScalable: false,
+  viewportFit: "cover",
   themeColor: "#3b82f6",
 };
 
@@ -32,7 +33,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="es">
-      <body className="h-screen overflow-hidden bg-slate-950 font-sans text-slate-50 antialiased">
+      <body className="h-[100dvh] overflow-hidden bg-slate-950 font-sans text-slate-50 antialiased">
         {children}
         <ServiceWorkerRegister />
       </body>

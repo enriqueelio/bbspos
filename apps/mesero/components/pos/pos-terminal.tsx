@@ -1,6 +1,15 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
+import {
+  CATEGORY_ICONS,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@bbspos/ui";
 import {
   FlavorCategory,
   FlavorCategoryList,
@@ -11,13 +20,16 @@ import {
   type Flavor,
   type FlavorCategory as FlavorCategoryType,
   type MenuItemView,
+  type Order,
   type Size,
   type Topping,
 } from "@bbspos/types";
-import { createPosOrder } from "@/actions/pos";
+import { addOrderRound, createPosOrder, reprintOrder } from "@/actions/pos";
 import { usePosCart } from "./pos-cart-store";
 
 const CATEGORIES = FlavorCategoryList;
+const TABLE_OPTIONS = Array.from({ length: 12 }, (_, i) => `Mesa ${i + 1}`);
+const BUBAS_PANE = "BUBAS";
 
 // ===== Alitas: sabores simples y salsas de las alitas mixtas =====
 // Las alitas simples vienen bañadas en su salsa; las Alitas Mixtas obligan a
@@ -49,17 +61,54 @@ function firstActiveCategory(catalog: Catalog): FlavorCategoryType {
   );
 }
 
-function firstCartaCategory(catalog: Catalog): string | null {
-  return (
-    catalog.categories.find((c) =>
-      catalog.cartaItems.some((i) => i.category === c.key),
-    )?.key ?? null
+function revealHorizontalButton(
+  scroller: HTMLDivElement | null,
+  button: HTMLButtonElement | null | undefined,
+) {
+  if (!scroller || !button) return;
+  const scrollerRect = scroller.getBoundingClientRect();
+  const buttonRect = button.getBoundingClientRect();
+  const fullyVisible =
+    buttonRect.left >= scrollerRect.left &&
+    buttonRect.right <= scrollerRect.right;
+  if (fullyVisible) return;
+
+  const available = scrollerRect.width - buttonRect.width;
+  const inset = available > 24 ? 12 : Math.max(0, available / 2);
+  const visibleLeft = scrollerRect.left + inset;
+  const visibleRight = scrollerRect.right - inset;
+
+  const delta =
+    buttonRect.left < visibleLeft
+      ? buttonRect.left - visibleLeft
+      : buttonRect.right - visibleRight;
+  const maxScroll = Math.max(0, scroller.scrollWidth - scroller.clientWidth);
+  const nextScroll = Math.min(
+    maxScroll,
+    Math.max(0, scroller.scrollLeft + delta),
   );
+  if (Math.abs(nextScroll - scroller.scrollLeft) < 1) return;
+  scroller.scrollTo({ left: nextScroll, behavior: "smooth" });
 }
 
-export function PosTerminal({ catalog }: { catalog: Catalog }) {
-  const cart = usePosCart();
-  const [activeCategory, setActiveCategory] = useState<FlavorCategoryType>(
+export function PosTerminal({
+  catalog,
+  userId,
+  roundTarget = null,
+  onCancelRound,
+  onOrderCommitted,
+  onRoundCompleted,
+}: {
+  catalog: Catalog;
+  userId: string;
+  roundTarget?: Order | null;
+  onCancelRound?: () => void;
+  onOrderCommitted?: () => void;
+  onRoundCompleted?: () => void;
+}) {
+  const cart = usePosCart(userId);
+  const [activePane, setActivePane] = useState<string | null>(null);
+  const [bubaCategory, setBubaCategory] = useState<FlavorCategoryType>(
     firstActiveCategory(catalog),
   );
   const [sizeId, setSizeId] = useState<string>("");
@@ -71,9 +120,7 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
   const [toastVisible, setToastVisible] = useState(false);
   const [toastLeaving, setToastLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [cartaCategory, setCartaCategory] = useState<string | null>(
-    null,
-  );
+  const [ticketOpen, setTicketOpen] = useState(false);
   const [variantItem, setVariantItem] = useState<MenuItemView | null>(null);
   const [variantSize, setVariantSize] = useState<
     MenuItemView["options"][number] | null
@@ -81,6 +128,12 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
   const [variantSauces, setVariantSauces] = useState<string[]>([]);
   const [alitaSauces, setAlitaSauces] = useState<string[]>([]);
   const [productQty, setProductQty] = useState(1);
+  const [printNotice, setPrintNotice] = useState<{
+    orderId: string;
+    message: string;
+    error: string | null;
+  } | null>(null);
+  const [reprinting, setReprinting] = useState(false);
 
   // Al entrar (montar) se dejan los selectores en blanco para arrancar
   // un pedido nuevo sin arrastrar selecciones.
@@ -93,17 +146,9 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
     setVariantItem(null);
     setVariantSize(null);
     setVariantSauces([]);
-    setCartaCategory(firstCartaCategory(catalog));
-    setActiveCategory(firstActiveCategory(catalog));
+    setBubaCategory(firstActiveCategory(catalog));
+    setActivePane(null);
   }, [catalog]);
-
-  // Al entrar se limpia el carrito persistido de una sesión anterior para no
-  // heredar ítems viejos guardados en localStorage.
-  useEffect(() => {
-    cart.clear();
-    // La limpieza es solo al montar: se ignora el resto de dependencias.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   // Catálogo de salsas para las Alitas Mixtas, servido desde la BD.
   useEffect(() => {
@@ -120,6 +165,16 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
 
   // Contenedor con scroll del catálogo: se desplaza al inicio al confirmar un producto.
   const catalogScrollRef = useRef<HTMLDivElement | null>(null);
+  const categoryBarRef = useRef<HTMLDivElement | null>(null);
+  const categoryButtonRefs = useRef<Record<string, HTMLButtonElement | null>>(
+    {},
+  );
+  const bubaCategoryBarRef = useRef<HTMLDivElement | null>(null);
+  const bubaCategoryButtonRefs = useRef<
+    Record<string, HTMLButtonElement | null>
+  >({});
+  const variantPanelRef = useRef<HTMLDivElement | null>(null);
+  const preticketRef = useRef<HTMLElement | null>(null);
 
   function showToast(message: string) {
     if (toastTimer.current) {
@@ -160,19 +215,52 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
     return rank(a) - rank(b);
   });
 
+  const isBubas = activePane === BUBAS_PANE;
+  const categoryPanes = useMemo(
+    () => catalog.categories.filter((c) => c.key !== "ALMUERZO"),
+    [catalog.categories],
+  );
+
+  useEffect(() => {
+    if (!activePane) return;
+    revealHorizontalButton(
+      categoryBarRef.current,
+      categoryButtonRefs.current[activePane],
+    );
+  }, [activePane]);
+
+  useEffect(() => {
+    if (!isBubas) return;
+    revealHorizontalButton(
+      bubaCategoryBarRef.current,
+      bubaCategoryButtonRefs.current[bubaCategory],
+    );
+  }, [bubaCategory, isBubas]);
+
+  useEffect(() => {
+    if (!variantItem) return;
+    const frame = window.requestAnimationFrame(() => {
+      variantPanelRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [variantItem]);
+
   const flavors = useMemo(
     () =>
       catalog.flavors.filter(
-        (f) => f.categories.includes(activeCategory) && f.available,
+        (f) => f.categories.includes(bubaCategory) && f.available,
       ),
-    [catalog.flavors, activeCategory],
+    [catalog.flavors, bubaCategory],
   );
 
   function priceOf(): number | null {
     if (!size || !bobaType) return null;
     const entry = catalog.drinkPrices.find(
       (p) =>
-        p.category === activeCategory &&
+        p.category === bubaCategory &&
         p.sizeId === size.id &&
         p.bobaTypeId === bobaType.id,
     );
@@ -205,12 +293,27 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
         : null;
 
   function switchCategory(category: FlavorCategoryType) {
-    setActiveCategory(category);
+    setBubaCategory(category);
     setSizeId("");
     setBobaTypeId("");
     setSelectedFlavorId(null);
     setToppingIds([]);
     setProductQty(1);
+  }
+
+  function togglePane(pane: string) {
+    const next = activePane === pane ? null : pane;
+    setActivePane(next);
+    setVariantItem(null);
+    setVariantSize(null);
+    setVariantSauces([]);
+    if (next === BUBAS_PANE) {
+      setSizeId("");
+      setBobaTypeId("");
+      setSelectedFlavorId(null);
+      setToppingIds([]);
+      setProductQty(1);
+    }
   }
 
   function toggleTopping(id: string) {
@@ -243,7 +346,7 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
       {
         size: selectedSize,
         flavor: selectedFlavor,
-        category: activeCategory,
+        category: bubaCategory,
         bobaType,
         unitPrice,
         toppings: selectedToppings.map((t) => ({
@@ -262,40 +365,7 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
     catalogScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }
 
-  async function submit() {
-    if (cart.items.length === 0) return;
-    setBusy(true);
-    setError(null);
-    setToastLeaving(false);
-    try {
-      const trimmedName = cart.customerName.trim();
-      // El mesero solo toma pedidos en mesa: se fuerza MESA.
-      const result = await createPosOrder(
-        cart.items,
-        trimmedName === "" ? undefined : trimmedName,
-        "MESA",
-      );
-      cart.clear();
-      setToppingIds([]);
-      setSizeId("");
-      setBobaTypeId("");
-      setSelectedFlavorId(null);
-      setActiveCategory(firstActiveCategory(catalog));
-      setProductQty(1);
-      showToast(
-        `¡Pedido enviado a caja con éxito! · Total ${formatPrice(result.total)}`,
-      );
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "No se pudo enviar el pedido.",
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  function handleClear() {
-    cart.clear();
+  function resetProductBuilder() {
     setToppingIds([]);
     setSizeId("");
     setBobaTypeId("");
@@ -303,9 +373,142 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
     setVariantItem(null);
     setVariantSize(null);
     setVariantSauces([]);
+    setBubaCategory(firstActiveCategory(catalog));
     setProductQty(1);
   }
 
+  function printWarningMessage(
+    isRound: boolean,
+    ticket: string,
+    status: "not_configured" | "failed",
+  ): string {
+    const subject = isRound
+      ? `La ronda se agregó al pedido #${ticket}`
+      : `El pedido #${ticket} fue registrado`;
+    const reason =
+      status === "not_configured"
+        ? "pero no hay impresora configurada."
+        : "pero no se pudo confirmar la impresión.";
+    return `${subject}, ${reason} No lo envíes de nuevo; puedes reimprimir la comanda.`;
+  }
+
+  async function submit() {
+    if (cart.items.length === 0) return;
+    if (!roundTarget && cart.tableLabel.trim() === "") {
+      setError("Indica la mesa antes de enviar el pedido.");
+      setTicketOpen(true);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setToastLeaving(false);
+    try {
+      if (roundTarget) {
+        const result = await addOrderRound(roundTarget.id, cart.items);
+        if (!result.ok) {
+          setError(result.error);
+          setTicketOpen(true);
+          return;
+        }
+        const ticket = String(
+          roundTarget.daySeq ?? roundTarget.seq ?? 0,
+        ).padStart(3, "0");
+        cart.clear();
+        resetProductBuilder();
+        setTicketOpen(false);
+        if (result.printStatus === "printed") {
+          setPrintNotice(null);
+          showToast(
+            `Ronda agregada al pedido #${ticket} · Total ${formatPrice(result.total)}`,
+          );
+        } else {
+          setPrintNotice({
+            orderId: result.orderId,
+            message: printWarningMessage(true, ticket, result.printStatus),
+            error: null,
+          });
+        }
+        onRoundCompleted?.();
+      } else {
+        const trimmedName = cart.customerName.trim();
+        const result = await createPosOrder(
+          cart.items,
+          trimmedName === "" ? undefined : trimmedName,
+          "MESA",
+          cart.tableLabel.trim(),
+        );
+        if (!result.ok) {
+          setError(result.error);
+          setTicketOpen(true);
+          return;
+        }
+        const ticket = String(result.daySeq ?? result.seq ?? 0).padStart(
+          3,
+          "0",
+        );
+        cart.clear();
+        resetProductBuilder();
+        setTicketOpen(false);
+        if (result.printStatus === "printed") {
+          setPrintNotice(null);
+          showToast(
+            `¡Pedido enviado a caja con éxito! · Total ${formatPrice(result.total)}`,
+          );
+        } else {
+          setPrintNotice({
+            orderId: result.orderId,
+            message: printWarningMessage(false, ticket, result.printStatus),
+            error: null,
+          });
+        }
+        onOrderCommitted?.();
+      }
+    } catch {
+      setError(
+        roundTarget
+          ? "No se pudo confirmar la ronda. El pedido podría haberse actualizado: revisa Pedidos antes de reintentar."
+          : "No se pudo confirmar el envío. El pedido podría haberse creado: revisa Pedidos antes de reintentar.",
+      );
+      setTicketOpen(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleClear() {
+    if (!window.confirm("¿Limpiar todo el pedido en curso?")) return;
+    cart.clear();
+    resetProductBuilder();
+    setError(null);
+    setTicketOpen(false);
+  }
+
+  async function handleReprint() {
+    if (!printNotice || reprinting) return;
+    const notice = printNotice;
+    setReprinting(true);
+    setPrintNotice({ ...notice, error: null });
+    try {
+      const result = await reprintOrder(notice.orderId);
+      if (!result.ok) {
+        setPrintNotice({ ...notice, error: result.error });
+        return;
+      }
+      setPrintNotice(null);
+      showToast(result.message);
+    } catch {
+      setPrintNotice({
+        ...notice,
+        error:
+          "No se pudo reimprimir la comanda. Revisa la conexión e intenta de nuevo.",
+      });
+    } finally {
+      setReprinting(false);
+    }
+  }
+
+  const cartaCategory =
+    activePane !== null && activePane !== BUBAS_PANE ? activePane : null;
   const cartaItems =
     cartaCategory === null
       ? []
@@ -376,33 +579,80 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
   }
 
   function toggleVariantSauce(sauce: string) {
-    setVariantSauces((current) =>
-      current.includes(sauce)
-        ? current.filter((s) => s !== sauce)
-        : [...current, sauce],
-    );
+    if (!variantItem || !variantSize) return;
+    const limit = getRequiredSauces(variantItem, variantSize);
+    setVariantSauces((current) => {
+      if (current.includes(sauce)) {
+        return current.filter((s) => s !== sauce);
+      }
+      if (current.length >= limit) return current;
+      return [...current, sauce];
+    });
   }
 
   const selectedSize: Size | undefined = size;
-
-  // Brillo sutil en el cuadro de nombre cuando ya hay un ticket generado
-  // pero aún no se ha ingresado el nombre o la mesa.
-  const needsName = cart.items.length > 0 && cart.customerName.trim() === "";
+  const needsTable =
+    cart.items.length > 0 && !roundTarget && cart.tableLabel.trim() === "";
+  const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
+  const cartTotal = cart.items.reduce(
+    (sum, item) => sum + cartItemUnitTotal(item) * item.quantity,
+    0,
+  );
+  const roundTicket = roundTarget
+    ? String(roundTarget.daySeq ?? roundTarget.seq ?? 0).padStart(3, "0")
+    : null;
+  const variantRequiredSauces =
+    variantItem && variantSize
+      ? getRequiredSauces(variantItem, variantSize)
+      : 0;
+  const variantMissingSauces = Math.max(
+    0,
+    variantRequiredSauces - variantSauces.length,
+  );
+  const activeCategory = categoryPanes.find((c) => c.key === activePane);
+  const ActiveCategoryIcon = activeCategory
+    ? CATEGORY_ICONS[activeCategory.iconName]
+    : undefined;
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden bg-slate-950">
+      {roundTarget && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/40 bg-amber-500/10 px-3 py-2">
+          <div className="min-w-0">
+            <p className="text-[10px] font-black uppercase tracking-wide text-amber-300">
+              Agregando ronda
+            </p>
+            <p className="truncate text-sm font-bold text-white">
+              #{String(roundTarget.daySeq ?? roundTarget.seq ?? 0).padStart(3, "0")}
+              {roundTarget.tableLabel ? ` · ${roundTarget.tableLabel}` : ""}
+              {roundTarget.customerName ? ` · ${roundTarget.customerName}` : ""}
+            </p>
+          </div>
+          {onCancelRound && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onCancelRound}
+              className="h-11 shrink-0 rounded-lg border border-amber-500/50 bg-slate-900 px-3 text-xs font-bold text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
+            >
+              Cancelar ronda
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Toast flotante de confirmación (se desvanece solo) */}
       {toastVisible && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed left-1/2 top-6 z-50 -translate-x-1/2 transition-all duration-500 ease-out ${
+          className={`pointer-events-none fixed left-1/2 top-6 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 transition-all duration-500 ease-out ${
             toastLeaving
-              ? "pointer-events-none translate-y-[-10px] opacity-0"
+              ? "translate-y-[-10px] opacity-0"
               : "translate-y-0 opacity-100"
           }`}
         >
-          <div className="flex min-w-[300px] max-w-md items-start gap-3 rounded-xl border border-emerald-500/40 bg-slate-900 px-5 py-4 shadow-2xl">
+          <div className="flex items-start gap-3 rounded-xl border border-emerald-500/40 bg-slate-900 px-5 py-4 shadow-2xl">
             <svg
               xmlns="http://www.w3.org/2000/svg"
               viewBox="0 0 24 24"
@@ -424,186 +674,143 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
         </div>
       )}
 
-      {/* ===== Ticket en curso (ultra compacto) ===== */}
-      {cart.items.length > 0 && (
-        <div className="ticket-in sticky top-0 z-20 flex w-full shrink-0 flex-col bg-slate-900 border-b border-slate-800 shadow-2xl max-h-[40vh] overflow-hidden">
-          <div className="shrink-0 px-2 pt-1 pb-0.5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-xs font-black uppercase tracking-wide text-white">
-                Ticket
-              </h2>
-              <button
-                type="button"
-                onClick={handleClear}
-                disabled={busy}
-                title="Vaciar el pedido"
-                className="h-6 shrink-0 rounded border border-slate-700 bg-slate-800 px-1.5 text-[10px] font-bold text-slate-400 transition-colors hover:border-red-600 hover:bg-red-600 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Limpiar
-              </button>
-            </div>
-            {busy && (
-              <p className="mt-0.5 rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                Enviando…
-              </p>
-            )}
-            {error && (
-              <p className="mt-0.5 rounded border border-red-500/40 bg-red-500/10 px-1.5 py-0.5 text-[10px] text-red-300">
-                ⚠ {error}
-              </p>
-            )}
-          </div>
-
-          {/* Ítems compactos */}
-          <div className="scroll-touch min-h-0 flex-1 overflow-y-auto px-2 py-0.5 space-y-0.5">
-            {cart.items.map((item) => {
-              const unitWithExtras = cartItemUnitTotal(item);
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-center gap-1 rounded bg-slate-800/80 px-1.5 py-0.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-bold text-white leading-tight">
-                      {item.kind === "DRINK" ? item.flavor.name : item.name}
-                      {item.kind === "DRINK" && (
-                        <span className="ml-1 font-normal text-slate-400">
-                          {item.size.name}·{item.bobaType.name}
-                        </span>
-                      )}
-                      {item.kind === "DRINK" && item.toppings.length > 0 && (
-                        <span className="ml-1 font-normal text-slate-500 text-[10px]">
-                          +{item.toppings.map((t) => t.name).join(",")}
-                        </span>
-                      )}
-                      {item.kind === "MENU_ITEM" && item.optionName && (
-                        <span className="ml-1 font-normal text-slate-400">
-                          ·{item.optionName}
-                        </span>
-                      )}
-                      {item.kind === "MENU_ITEM" && item.detail && (
-                        <span className="ml-1 font-normal text-emerald-300">
-                          [{item.detail}]
-                        </span>
-                      )}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-0.5">
-                    <button
-                      type="button"
-                      aria-label="Quitar una unidad"
-                      className="h-6 w-6 rounded bg-slate-700 text-white text-xs font-bold flex items-center justify-center active:scale-95"
-                      onClick={() =>
-                        cart.updateQuantity(item.id, item.quantity - 1)
-                      }
-                    >
-                      −
-                    </button>
-                    <span className="w-5 text-center text-xs font-bold text-white">
-                      {item.quantity}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Agregar una unidad"
-                      className="h-6 w-6 rounded bg-slate-700 text-white text-xs font-bold flex items-center justify-center active:scale-95"
-                      onClick={() =>
-                        cart.updateQuantity(item.id, item.quantity + 1)
-                      }
-                    >
-                      +
-                    </button>
-                    <span className="w-12 text-right font-mono text-[11px] font-bold text-white">
-                      {formatPrice(unitWithExtras * item.quantity)}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Quitar el producto"
-                      className="ml-1 h-5 px-1 rounded bg-red-600/80 text-white text-[10px] font-bold active:scale-95"
-                      onClick={() => cart.removeItem(item.id)}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Footer: input + Total + Enviar a Caja compacto */}
-          <div className="shrink-0 px-2 py-1 bg-slate-950 border-t border-slate-800 space-y-1">
-            <input
-              type="text"
-              value={cart.customerName}
-              onChange={(e) => cart.setCustomerName(e.target.value)}
-              placeholder="Nombre o Mesa"
-              className={`h-8 w-full rounded border bg-slate-800 px-2 text-xs text-white placeholder:text-slate-500 focus:outline-none transition-shadow ${
-                needsName
-                  ? "border-amber-400/70 animate-name-glow"
-                  : "border-slate-700 focus:border-primary"
-              }`}
-            />
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-baseline gap-1.5">
-                <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                  Total
-                </span>
-                <span className="font-mono text-lg font-black text-white">
-                  {formatPrice(
-                    cart.items.reduce(
-                      (acc, item) =>
-                        acc + cartItemUnitTotal(item) * item.quantity,
-                      0,
-                    ),
-                  )}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={busy || cart.items.length === 0}
-                onClick={submit}
-                className="flex h-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 px-4 text-xs font-black text-white shadow transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                {busy ? "…" : "Enviar a Caja"}
-              </button>
-            </div>
+      {/* ===== Avisos de impresión / recuperación ===== */}
+      {printNotice && (
+        <div
+          role="alert"
+          className="mx-3 mt-2 shrink-0 rounded-lg border border-amber-500/50 bg-amber-500/15 px-3 py-2 text-xs text-amber-100 lg:mx-4"
+        >
+          <p className="font-semibold leading-snug">{printNotice.message}</p>
+          {printNotice.error && (
+            <p className="mt-1 text-red-300">{printNotice.error}</p>
+          )}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={reprinting}
+              onClick={handleReprint}
+              className="h-11 rounded-lg border border-amber-400/60 bg-amber-500/20 px-3 text-xs font-bold text-amber-100 disabled:opacity-40"
+            >
+              {reprinting ? "Reimprimiendo…" : "Reimprimir comanda"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrintNotice(null)}
+              className="h-11 rounded-lg px-2 text-xs font-semibold text-amber-200/80"
+            >
+              Cerrar
+            </button>
           </div>
         </div>
       )}
+      {cart.recovered && (
+        <div
+          role="status"
+          className="mx-3 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-xs text-sky-100 lg:mx-4"
+        >
+          <span className="font-semibold">
+            Pedido en curso recuperado en este dispositivo.
+          </span>
+          <button
+            type="button"
+            onClick={cart.dismissRecovered}
+            className="h-11 shrink-0 rounded-lg px-2 text-xs font-bold text-sky-200"
+          >
+            Entendido
+          </button>
+        </div>
+      )}
 
-      {/* ===== Catálogo de menú (abajo) ===== */}
-      <div ref={catalogScrollRef} className="scroll-touch min-h-0 flex-1 p-4 lg:p-6">
-        <div className="max-w-4xl mx-auto flex flex-col gap-6">
-          {/* Sección destacada del Menú del Día (platos) */}
-          {catalog.menuItems.length > 0 && (
+      {/* ===== Barra fija de categorías ===== */}
+      {categoryPanes.length > 0 && (
+        <div
+          ref={categoryBarRef}
+          className="scroll-x flex min-w-0 shrink-0 flex-nowrap gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2"
+        >
+          {categoryPanes.map((category) => {
+            const selected = category.key === activePane;
+            const Icon = CATEGORY_ICONS[category.iconName];
+            return (
+              <button
+                key={category.key}
+                ref={(node) => {
+                  categoryButtonRefs.current[category.key] = node;
+                }}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => togglePane(category.key)}
+                className={`flex h-11 shrink-0 items-center gap-2 rounded-xl border px-3 text-sm font-bold transition-colors ${
+                  selected
+                    ? "border-primary bg-primary text-white"
+                    : "border-slate-700 bg-slate-800 text-slate-100"
+                }`}
+              >
+                {Icon && (
+                  <Icon
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: selected ? "#ffffff" : category.color }}
+                  />
+                )}
+                {category.name}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ===== Catálogo ===== */}
+      <div
+        ref={catalogScrollRef}
+        className="scroll-touch min-h-0 flex-1 overflow-y-auto p-3 lg:p-6"
+      >
+        <div className="mx-auto flex max-w-4xl flex-col gap-4">
+          {activePane === null && (
+            <section className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/70 px-4 py-5 text-center">
+              <h2 className="text-lg font-black text-white">Toma el pedido</h2>
+              <p className="mt-1 text-sm text-slate-400">
+                Elige una categoría arriba para ver los productos.
+              </p>
+              {categoryPanes.length === 0 && (
+                <p className="mt-2 text-sm text-amber-300">
+                  No hay categorías disponibles en este momento.
+                </p>
+              )}
+            </section>
+          )}
+
+          {cartaCategory !== null && cartaItems.length === 0 && (
+            <p className="rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-sm text-slate-400">
+              No hay productos disponibles en esta categoría.
+            </p>
+          )}
+
+          {cartaCategory !== null && cartaItems.length > 0 && (
             <section className="space-y-2">
-              <h3 className="flex items-center gap-2 text-base font-bold uppercase tracking-wide text-white">
-                Almuerzos
-                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 text-xs font-black text-amber-500">
-                  DEL DÍA
-                </span>
-              </h3>
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                {catalog.menuItems.map((menuItem) => (
+              <div className="flex items-center gap-2">
+                {ActiveCategoryIcon && (
+                  <ActiveCategoryIcon
+                    className="h-5 w-5 shrink-0"
+                    style={{ color: activeCategory?.color }}
+                  />
+                )}
+                <h2 className="text-lg font-black text-white">
+                  {categoryNameOf(cartaCategory)}
+                </h2>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 lg:grid-cols-4">
+                {cartaItems.map((item) => (
                   <button
-                    key={menuItem.id}
+                    key={item.id}
                     type="button"
-                    title={`Agregar ${menuItem.name}`}
-                    onClick={() =>
-                      cart.addMenuItem({
-                        menuItemId: menuItem.id,
-                        name: menuItem.name,
-                        category: menuItem.category,
-                        categoryName: categoryNameOf(menuItem.category),
-                        unitPrice: menuItem.price,
-                        optionId: null,
-                        optionName: null,
-                      })
-                    }
-                    className="h-16 w-full rounded-xl border-2 border-amber-500/50 bg-amber-500/10 p-2 text-sm font-bold leading-tight whitespace-normal break-words transition-transform active:scale-95 hover:border-amber-400 hover:bg-amber-500/20"
+                    title={item.description ?? `Agregar ${item.name}`}
+                    onClick={() => tapCartaItem(item)}
+                    className="min-h-[72px] w-full rounded-xl border-2 border-slate-700 bg-slate-800 p-3 text-left text-sm font-bold leading-tight whitespace-normal break-words text-white transition-transform active:scale-95 hover:border-primary hover:bg-slate-700"
                   >
-                    {menuItem.name}
-                    <span className="mt-0.5 block text-xs font-semibold text-amber-400">
-                      {formatPrice(menuItem.price)}
+                    {item.name}
+                    <span className="mt-1 block text-xs font-semibold text-slate-300">
+                      {item.options.length > 0
+                        ? "Elegir variante"
+                        : formatPrice(item.price)}
                     </span>
                   </button>
                 ))}
@@ -611,352 +818,642 @@ export function PosTerminal({ catalog }: { catalog: Catalog }) {
             </section>
           )}
 
-          {/* Sección Carta (a la carta: categorías fijas fuera del Menú del Día) */}
-          {catalog.cartaItems.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="flex items-center gap-2 text-base font-bold uppercase tracking-wide text-white">
-                Carta
-                <span className="text-slate-400 text-xs font-semibold">
-                  A LA CARTA
-                </span>
-              </h3>
+          {variantItem && (
+            <div
+              ref={variantPanelRef}
+              className="scroll-mt-2 space-y-3 rounded-2xl border border-primary/50 bg-slate-800 p-3 shadow-xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-black uppercase tracking-widest text-primary">
+                    Configurando
+                  </p>
+                  <p className="text-lg font-black leading-tight text-white">
+                    {variantItem.name}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {isMixtasItem(variantItem)
+                      ? "Elige el tamaño y luego las salsas."
+                      : "Toca una variante para agregarla."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Cerrar variante"
+                  onClick={() => {
+                    setVariantItem(null);
+                    setVariantSize(null);
+                    setVariantSauces([]);
+                  }}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-600 bg-slate-900 text-slate-300"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
 
-              {/* Pestañas de categorías de la carta */}
-              <div className="flex flex-wrap gap-2">
-                {catalog.categories
-                  .filter((c) =>
-                    catalog.cartaItems.some((i) => i.category === c.key),
+              <div className="grid grid-cols-2 gap-2.5">
+                {[...variantItem.options]
+                  .sort(
+                    (a, b) =>
+                      Number(a.name.match(/^(\d+)/)?.[1] ?? 0) -
+                      Number(b.name.match(/^(\d+)/)?.[1] ?? 0),
                   )
-                  .map((category) => {
-                    const selected = category.key === cartaCategory;
+                  .map((option) => {
+                    const active = variantSize?.id === option.id;
                     return (
                       <button
-                        key={category.key}
+                        key={option.id}
                         type="button"
-                        onClick={() => setCartaCategory(category.key)}
-                        className={`h-12 px-4 rounded-xl border text-base font-bold transition-colors disabled:opacity-30 ${
-                          selected
-                            ? "border-primary bg-primary text-white"
-                            : "border-border bg-slate-600 text-white hover:border-primary/60"
+                        onClick={() => tapVariantSize(option)}
+                        className={`min-h-[52px] rounded-xl border-2 px-2 py-2 text-sm font-bold text-white transition-transform active:scale-95 ${
+                          active
+                            ? "border-primary bg-primary"
+                            : "border-slate-600 bg-slate-700 hover:border-primary"
                         }`}
                       >
-                        {category.name}
+                        {option.name}
+                        <span className="mt-0.5 block text-xs font-semibold text-slate-200">
+                          {formatPrice(option.price)}
+                        </span>
                       </button>
                     );
                   })}
               </div>
 
-              {/* Grilla de platos de la categoría seleccionada */}
-              {cartaCategory !== null && (
-                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-                  {cartaItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={item.description ?? `Agregar ${item.name}`}
-                      onClick={() => tapCartaItem(item)}
-                      className="h-16 w-full rounded-xl border-2 border-slate-600 bg-slate-700 p-2 text-sm font-bold leading-tight whitespace-normal break-words transition-transform active:scale-95 hover:border-primary hover:bg-slate-600"
-                    >
-                      {item.name}
-                      <span className="mt-0.5 block text-xs font-semibold text-slate-300">
-                        {item.options.length > 0
-                          ? "Elegir variante"
-                          : formatPrice(item.price)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
+              {isMixtasItem(variantItem) && !variantSize && (
+                <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
+                  Elige el tamaño para continuar con las salsas.
+                </p>
               )}
 
-              {/* Selector de variante (Pollo/Res, Unidades de alitas): las Alitas Mixtas
-                  exigen elegir tamaño y luego marcar las salsas correspondientes. */}
-              {variantItem && (
-                <div className="rounded-xl border border-primary/40 bg-slate-700 p-4 space-y-3">
-                  <p className="text-base font-bold text-white">
-                    {variantItem.name} — elige variante
-                  </p>
-                  <div className="grid grid-cols-2 gap-3">
-                    {[...variantItem.options]
-                      .sort(
-                        (a, b) =>
-                          Number(a.name.match(/^(\d+)/)?.[1] ?? 0) -
-                          Number(b.name.match(/^(\d+)/)?.[1] ?? 0),
-                      )
-                      .map((option) => {
-                        const active = variantSize?.id === option.id;
-                        return (
-                          <button
-                            key={option.id}
-                            type="button"
-                            onClick={() => tapVariantSize(option)}
-                            className={`h-14 rounded-xl border-2 text-base font-bold text-white transition-transform active:scale-95 ${
-                              active
-                                ? "border-primary bg-primary"
-                                : "border-slate-600 bg-slate-600 hover:border-primary hover:bg-slate-500"
-                            }`}
-                          >
-                            {option.name} · {formatPrice(option.price)}
-                          </button>
-                        );
-                      })}
+              {isMixtasItem(variantItem) && variantSize && (
+                <div className="space-y-2 rounded-xl bg-slate-900/70 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-bold uppercase tracking-widest text-white">
+                      Salsas a elección
+                    </p>
+                    <span
+                      aria-live="polite"
+                      className={`text-xs font-bold ${
+                        variantMissingSauces > 0
+                          ? "text-amber-300"
+                          : "text-emerald-400"
+                      }`}
+                    >
+                      {variantSauces.length}/{variantRequiredSauces}
+                    </span>
                   </div>
-
-                  {isMixtasItem(variantItem) && variantSize && (
-                    <div className="rounded-lg bg-slate-900/60 p-3 space-y-2">
-                      <p className="text-xs font-bold uppercase tracking-widest text-white">
-                        Salsas a elección
-                      </p>
-                      <p className="text-xs text-slate-300">
-                        Marca{" "}
-                        <span className="font-bold text-amber-300">
-                          {getRequiredSauces(variantItem, variantSize)}
-                        </span>{" "}
-                        salsas ({variantSauces.length}/
-                        {getRequiredSauces(variantItem, variantSize)})
-                      </p>
-                      <div className="flex flex-wrap gap-2">
-                        {alitaSauces.map((sauce) => {
-                          const on = variantSauces.includes(sauce);
-                          return (
-                            <button
-                              key={sauce}
-                              type="button"
-                              onClick={() => toggleVariantSauce(sauce)}
-                              className={`h-9 rounded-full border px-3 text-xs font-semibold transition-transform active:scale-95 ${
-                                on
-                                  ? "border-amber-400 bg-amber-400/20 text-amber-100"
-                                  : "border-slate-600 bg-slate-800 text-slate-300 hover:border-amber-400/60"
-                              }`}
-                            >
-                              {sauce}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {variantSauces.length ===
-                        getRequiredSauces(variantItem, variantSize) && (
+                  <p className="text-xs text-slate-300">
+                    Marca {variantRequiredSauces}{" "}
+                    {variantRequiredSauces === 1 ? "salsa" : "salsas"}.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {alitaSauces.map((sauce) => {
+                      const on = variantSauces.includes(sauce);
+                      const locked = !on && variantMissingSauces === 0;
+                      return (
                         <button
+                          key={sauce}
                           type="button"
-                          onClick={confirmMixtas}
-                          className="h-12 w-full rounded-xl bg-emerald-600 text-base font-bold text-white transition-colors hover:bg-emerald-500"
+                          disabled={locked}
+                          aria-pressed={on}
+                          onClick={() => toggleVariantSauce(sauce)}
+                          className={`min-h-11 rounded-xl border px-3 text-sm font-semibold transition-transform active:scale-95 disabled:opacity-40 ${
+                            on
+                              ? "border-amber-400 bg-amber-400/20 text-amber-100"
+                              : "border-slate-600 bg-slate-800 text-slate-200"
+                          }`}
                         >
-                          Confirmar · {formatPrice(variantSize.price)}
+                          {sauce}
                         </button>
-                      )}
-                    </div>
-                  )}
-
+                      );
+                    })}
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      setVariantItem(null);
-                      setVariantSize(null);
-                      setVariantSauces([]);
-                    }}
-                    className="w-full text-center text-sm font-semibold text-slate-400 hover:text-white"
+                    disabled={variantMissingSauces > 0}
+                    onClick={confirmMixtas}
+                    className="min-h-12 w-full rounded-xl bg-emerald-600 px-3 text-sm font-black text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-400"
                   >
-                    Cancelar
+                    {variantMissingSauces > 0
+                      ? `Faltan ${variantMissingSauces} ${
+                          variantMissingSauces === 1 ? "salsa" : "salsas"
+                        }`
+                      : `Confirmar · ${formatPrice(variantSize.price)}`}
                   </button>
                 </div>
               )}
-            </section>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setVariantItem(null);
+                  setVariantSize(null);
+                  setVariantSauces([]);
+                }}
+                className="h-11 w-full rounded-lg text-sm font-semibold text-slate-400 hover:text-white"
+              >
+                Cancelar
+              </button>
+            </div>
           )}
-          <div className="flex flex-wrap gap-2">
-            {CATEGORIES.map((category) => {
-              const enabled = catalog.flavors.some(
-                (f) => f.categories.includes(category) && f.available,
-              );
-              const selected = category === activeCategory;
-              return (
-                <button
-                  key={category}
-                  type="button"
-                  disabled={!enabled}
-                  onClick={() => switchCategory(category)}
-                  className={`h-12 px-4 rounded-xl border text-base font-bold transition-colors disabled:opacity-30 ${
-                    selected
-                      ? "border-primary bg-primary text-white"
-                      : "border-border bg-slate-600 text-white hover:border-primary/60"
-                  }`}
-                >
-                  {FlavorCategoryLabel[category]}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Grilla de sabores */}
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-            {flavors.map((flavor) => {
-              const selected = selectedFlavorId === flavor.id;
-              return (
-                <button
-                  key={flavor.id}
-                  type="button"
-                  onClick={() => selectFlavor(flavor)}
-                  className={`h-16 w-full rounded-xl border p-2 text-sm font-bold leading-tight whitespace-normal break-words transition-transform active:scale-95 ${
-                    selected
-                      ? "border-primary bg-primary/15 text-white"
-                      : "border-slate-700 bg-slate-800 text-white hover:border-primary hover:bg-slate-700"
-                  }`}
-                >
-                  {flavor.name}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Tamaño */}
-          <section className="space-y-2">
-            <h3 className="text-base font-bold uppercase tracking-wide text-white">
-              Tamaño
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              {sizes.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setSizeId(s.id)}
-                  className={`h-16 w-full rounded-xl border p-2 text-sm font-bold leading-tight whitespace-normal break-words transition-transform active:scale-95 ${
-                    s.id === sizeId
-                      ? "border-primary bg-primary text-white"
-                      : "border-slate-700 bg-slate-800 text-white hover:border-primary hover:bg-slate-700"
-                  }`}
-                >
-                  {s.name} · {s.oz} oz
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {/* Tipo de boba */}
-          <section className="space-y-2">
-            <h3 className="text-base font-bold uppercase tracking-wide text-white">
-              Tipo de boba
-            </h3>
-            <div className="grid grid-cols-2 gap-2">
-              {sortedBobaTypes.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => setBobaTypeId(b.id)}
-                  className={`h-16 w-full rounded-xl border p-2 text-sm font-bold leading-tight whitespace-normal break-words transition-transform active:scale-95 ${
-                    b.id === bobaTypeId
-                      ? "border-primary bg-primary text-white"
-                      : "border-slate-700 bg-slate-800 text-white hover:border-primary hover:bg-slate-700"
-                  }`}
-                >
-                  {b.name}
-                </button>
-              ))}
-            </div>
-          </section>
-
-          {toppings.length > 0 && (
-            <section className="space-y-2">
-              <h3 className="text-base font-bold uppercase tracking-wide text-white">
-                Extras
-              </h3>
-              <div className="flex flex-wrap gap-2">
-                {toppings.map((t) => {
-                  const selected = toppingIds.includes(t.id);
+          {isBubas && (
+            <>
+              <div
+                ref={bubaCategoryBarRef}
+                className="scroll-x -mx-1 flex min-w-0 flex-nowrap gap-2 px-1"
+              >
+                {CATEGORIES.map((category) => {
+                  const enabled = catalog.flavors.some(
+                    (f) => f.categories.includes(category) && f.available,
+                  );
+                  const selected = category === bubaCategory;
                   return (
                     <button
-                      key={t.id}
+                      key={category}
+                      ref={(node) => {
+                        bubaCategoryButtonRefs.current[category] = node;
+                      }}
                       type="button"
-                      onClick={() => toggleTopping(t.id)}
-                      className={`h-11 rounded-xl border px-4 text-base font-bold transition-colors ${
+                      disabled={!enabled}
+                      aria-pressed={selected}
+                      onClick={() => switchCategory(category)}
+                      className={`h-11 shrink-0 rounded-xl border px-4 text-sm font-bold transition-colors disabled:opacity-30 ${
                         selected
                           ? "border-primary bg-primary text-white"
-                          : "border-slate-700 bg-slate-800 text-white hover:border-primary hover:bg-slate-700"
+                          : "border-slate-700 bg-slate-800 text-white"
                       }`}
                     >
-                      + {t.name} · {formatPrice(t.price)}
+                      {FlavorCategoryLabel[category]}
                     </button>
                   );
                 })}
               </div>
-            </section>
-          )}
 
-          {/* Preticket: producto en construcción */}
-          {selectedFlavor && (
-            <section className="rounded-xl border border-slate-700 bg-slate-800 p-4">
-              <h3 className="text-base font-bold uppercase tracking-wide text-white">
-                Producto en curso
-              </h3>
-              <div className="mt-2 space-y-1 text-base text-white">
-                <p className="font-bold">{selectedFlavor.name}</p>
-                <p className="font-normal">
-                  {size?.name
-                    ? `${size.name} · ${bobaType?.name ?? ""}`
-                    : "Elige un tamaño"}
-                </p>
-                {selectedToppings.length > 0 && (
-                  <p className="font-normal">
-                    + {selectedToppings.map((t) => t.name).join(", ")}
-                  </p>
-                )}
-                {productBlockReason && (
-                  <p className="text-sm font-semibold text-amber-300">
-                    ⚠ {productBlockReason}
-                  </p>
-                )}
+              <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 lg:grid-cols-4">
+                {flavors.map((flavor) => {
+                  const selected = selectedFlavorId === flavor.id;
+                  return (
+                    <button
+                      key={flavor.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => selectFlavor(flavor)}
+                      className={`min-h-[72px] w-full rounded-xl border p-3 text-left text-sm font-bold leading-tight whitespace-normal break-words text-white transition-transform active:scale-95 ${
+                        selected
+                          ? "border-primary bg-primary/20"
+                          : "border-slate-700 bg-slate-800 hover:border-primary hover:bg-slate-700"
+                      }`}
+                    >
+                      {flavor.name}
+                    </button>
+                  );
+                })}
               </div>
-              <div className="mt-3 flex items-center justify-between">
-                <span className="text-base font-semibold uppercase tracking-wide text-white">
-                  Cantidad
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-label="Restar cantidad"
-                    disabled={productQty <= 1}
-                    onClick={() => setProductQty((q) => Math.max(1, q - 1))}
-                    className="h-10 w-10 rounded-lg bg-slate-700 text-white text-xl font-bold flex items-center justify-center active:scale-90 transition-all hover:bg-slate-600 disabled:cursor-not-allowed disabled:opacity-30"
-                  >
-                    −
-                  </button>
-                  <span className="text-2xl font-black w-8 text-center text-white">
-                    {productQty}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Sumar cantidad"
-                    onClick={() => setProductQty((q) => q + 1)}
-                    className="h-10 w-10 rounded-lg bg-slate-700 text-white text-xl font-bold flex items-center justify-center active:scale-90 transition-all hover:bg-slate-600"
-                  >
-                    +
-                  </button>
+
+              {selectedFlavor && (
+                <section className="rounded-xl border border-emerald-500/40 bg-slate-900 p-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-widest text-emerald-400">
+                        Producto en curso
+                      </p>
+                      <p className="truncate text-sm font-bold text-white">
+                        {selectedFlavor.name} · Cant. {productQty}
+                      </p>
+                      <p className="truncate text-xs text-slate-400">
+                        {size?.name
+                          ? `${size.name} · ${
+                              bobaType?.name ?? "Elige tipo de boba"
+                            }`
+                          : "Elige un tamaño"}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        preticketRef.current?.scrollIntoView({
+                          behavior: "smooth",
+                          block: "start",
+                        })
+                      }
+                      className="h-11 shrink-0 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200"
+                    >
+                      Ver resumen
+                    </button>
+                  </div>
+                </section>
+              )}
+
+              <section className="space-y-2">
+                <h3 className="text-xs font-black uppercase tracking-widest text-slate-300">
+                  Tamaño
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {sizes.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      aria-pressed={s.id === sizeId}
+                      onClick={() => setSizeId(s.id)}
+                      className={`min-h-12 w-full rounded-xl border px-2 py-2 text-sm font-bold leading-tight whitespace-normal break-words transition-transform active:scale-95 ${
+                        s.id === sizeId
+                          ? "border-primary bg-primary text-white"
+                          : "border-slate-700 bg-slate-800 text-white"
+                      }`}
+                    >
+                      {s.name} · {s.oz} oz
+                    </button>
+                  ))}
                 </div>
-              </div>
-              <div className="mt-3 flex items-center justify-between">
-                <span className="text-base font-semibold uppercase tracking-wide text-white">
-                  Subtotal
-                </span>
-                <span className="font-mono text-2xl font-black text-white">
-                  {preticketSubtotal() !== null
-                    ? formatPrice(preticketSubtotal()! * productQty)
-                    : "—"}
-                </span>
-              </div>
-              <button
-                type="button"
-                disabled={
-                  !selectedSize ||
-                  !selectedFlavor ||
-                  !bobaType ||
-                  preticketSubtotal() === null
-                }
-                onClick={confirmProduct}
-                className="mt-3 h-16 w-full rounded-xl bg-emerald-600 text-2xl font-bold text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                Confirmar producto{productQty > 1 ? ` × ${productQty}` : ""}
-              </button>
-            </section>
+              </section>
+
+              <section className="space-y-2">
+                <h3 className="text-xs font-black uppercase tracking-widest text-slate-300">
+                  Tipo de boba
+                </h3>
+                <div className="grid grid-cols-2 gap-2">
+                  {sortedBobaTypes.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      aria-pressed={b.id === bobaTypeId}
+                      onClick={() => setBobaTypeId(b.id)}
+                      className={`min-h-12 w-full rounded-xl border px-2 py-2 text-sm font-bold leading-tight whitespace-normal break-words transition-transform active:scale-95 ${
+                        b.id === bobaTypeId
+                          ? "border-primary bg-primary text-white"
+                          : "border-slate-700 bg-slate-800 text-white"
+                      }`}
+                    >
+                      {b.name}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {toppings.length > 0 && (
+                <section className="space-y-2">
+                  <h3 className="text-xs font-black uppercase tracking-widest text-slate-300">
+                    Extras
+                  </h3>
+                  <div className="flex flex-wrap gap-2">
+                    {toppings.map((t) => {
+                      const selected = toppingIds.includes(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => toggleTopping(t.id)}
+                          className={`min-h-11 rounded-xl border px-3 text-sm font-bold transition-colors ${
+                            selected
+                              ? "border-primary bg-primary text-white"
+                              : "border-slate-700 bg-slate-800 text-white"
+                          }`}
+                        >
+                          + {t.name} · {formatPrice(t.price)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {selectedFlavor && (
+                <section
+                  ref={preticketRef}
+                  className="scroll-mt-2 rounded-2xl border border-slate-700 bg-slate-800 p-4"
+                >
+                  <h3 className="text-sm font-black uppercase tracking-widest text-white">
+                    Resumen del producto
+                  </h3>
+                  <div className="mt-2 space-y-1 text-sm text-white">
+                    <p className="text-base font-bold">
+                      {selectedFlavor.name}
+                    </p>
+                    <p className="text-slate-300">
+                      {size?.name
+                        ? `${size.name} · ${bobaType?.name ?? ""}`
+                        : "Elige un tamaño"}
+                    </p>
+                    {selectedToppings.length > 0 && (
+                      <p className="text-slate-300">
+                        + {selectedToppings.map((t) => t.name).join(", ")}
+                      </p>
+                    )}
+                    {productBlockReason && (
+                      <p className="text-xs font-semibold text-amber-300">
+                        ⚠ {productBlockReason}
+                      </p>
+                    )}
+                  </div>
+                  <div className="mt-3 flex items-center justify-between">
+                    <span className="text-sm font-semibold uppercase tracking-wide text-white">
+                      Cantidad
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="Restar cantidad"
+                        disabled={productQty <= 1}
+                        onClick={() =>
+                          setProductQty((q) => Math.max(1, q - 1))
+                        }
+                        className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-xl font-bold text-white transition-transform active:scale-95 disabled:cursor-not-allowed disabled:opacity-30"
+                      >
+                        −
+                      </button>
+                      <span className="w-8 text-center text-2xl font-black text-white">
+                        {productQty}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Sumar cantidad"
+                        onClick={() => setProductQty((q) => q + 1)}
+                        className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-xl font-bold text-white transition-transform active:scale-95"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between">
+                    <span className="text-sm font-semibold uppercase tracking-wide text-white">
+                      Subtotal
+                    </span>
+                    <span className="font-mono text-xl font-black text-white">
+                      {preticketSubtotal() !== null
+                        ? formatPrice(preticketSubtotal()! * productQty)
+                        : "—"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      !selectedSize ||
+                      !selectedFlavor ||
+                      !bobaType ||
+                      preticketSubtotal() === null
+                    }
+                    onClick={confirmProduct}
+                    className="mt-3 min-h-14 w-full rounded-xl bg-emerald-600 px-3 text-base font-black text-white transition-colors hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    Confirmar producto{productQty > 1 ? ` × ${productQty}` : ""}
+                  </button>
+                </section>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {cart.items.length > 0 && (
+        <div className="pb-safe shrink-0 border-t border-slate-700 bg-slate-900 px-3 pt-2 shadow-[0_-8px_24px_rgba(0,0,0,0.4)]">
+          <div className="mx-auto flex max-w-4xl items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTicketOpen(true)}
+              className="flex min-h-14 min-w-0 flex-1 items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-3 text-left"
+            >
+              <span className="flex h-8 min-w-8 shrink-0 items-center justify-center rounded-full bg-primary px-2 text-xs font-black text-white">
+                {itemCount}
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-xs font-semibold text-slate-300">
+                  {roundTarget
+                    ? `Ronda #${roundTicket}`
+                    : cart.tableLabel.trim() || "Pedido en curso"}
+                </span>
+                <span className="block font-mono text-base font-black text-white">
+                  {formatPrice(cartTotal)}
+                </span>
+              </span>
+              <span className="shrink-0 text-xs font-bold uppercase text-primary">
+                Detalle
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={submit}
+              className={`min-h-14 shrink-0 rounded-xl px-4 text-sm font-black text-white shadow transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                roundTarget
+                  ? "bg-primary hover:bg-primary/90"
+                  : "bg-emerald-600 hover:bg-emerald-700"
+              }`}
+            >
+              {busy ? "Enviando…" : roundTarget ? "Agregar ronda" : "Enviar"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <Dialog
+        open={ticketOpen && cart.items.length > 0}
+        onOpenChange={(open) => {
+          if (!busy) setTicketOpen(open);
+        }}
+      >
+        <DialogContent className="bottom-0 left-1/2 top-auto flex max-h-[90dvh] w-full max-w-lg -translate-x-1/2 translate-y-0 flex-col gap-0 overflow-hidden rounded-b-none rounded-t-2xl border-slate-700 bg-slate-900 p-0 text-white shadow-2xl [&>button.absolute]:hidden sm:max-w-lg sm:rounded-t-2xl sm:p-0">
+          <div className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-800 px-4 pb-3 pt-4">
+            <div className="min-w-0">
+              <DialogTitle className="text-lg font-black text-white">
+                {roundTarget
+                  ? `Ronda del pedido #${roundTicket}`
+                  : "Detalle del pedido"}
+              </DialogTitle>
+              <DialogDescription className="mt-0.5 text-xs text-slate-400">
+                {roundTarget
+                  ? "Los productos se agregarán a este pedido."
+                  : needsTable
+                    ? "Falta indicar la mesa para enviar."
+                    : `${itemCount} ${
+                        itemCount === 1 ? "producto" : "productos"
+                      } en el pedido actual`}
+              </DialogDescription>
+            </div>
+            <DialogClose asChild>
+              <button
+                type="button"
+                aria-label="Cerrar detalle"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </DialogClose>
+          </div>
+
+          <div className="scroll-touch min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3">
+            {cart.items.map((item) => {
+              const unitWithExtras = cartItemUnitTotal(item);
+              const itemTitle =
+                item.kind === "DRINK" ? item.flavor.name : item.name;
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5"
+                >
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="break-words text-sm font-bold leading-tight text-white">
+                        {itemTitle}
+                      </p>
+                      {item.kind === "DRINK" ? (
+                        <>
+                          <p className="mt-0.5 text-xs text-slate-400">
+                            {item.size.name} · {item.bobaType.name}
+                          </p>
+                          {item.toppings.length > 0 && (
+                            <p className="mt-0.5 break-words text-xs text-slate-400">
+                              + {item.toppings.map((t) => t.name).join(", ")}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {item.optionName && (
+                            <p className="mt-0.5 text-xs text-slate-400">
+                              {item.optionName}
+                            </p>
+                          )}
+                          {item.detail && (
+                            <p className="mt-0.5 break-words text-xs text-emerald-300">
+                              Detalle: {item.detail}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-label={`Quitar ${itemTitle}`}
+                      onClick={() => cart.removeItem(item.id)}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-300 disabled:opacity-40"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={`Quitar una unidad de ${itemTitle}`}
+                        onClick={() =>
+                          cart.updateQuantity(item.id, item.quantity - 1)
+                        }
+                        className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-lg font-bold text-white disabled:opacity-40"
+                      >
+                        −
+                      </button>
+                      <span className="w-8 text-center text-sm font-black text-white">
+                        {item.quantity}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        aria-label={`Agregar una unidad de ${itemTitle}`}
+                        onClick={() =>
+                          cart.updateQuantity(item.id, item.quantity + 1)
+                        }
+                        className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-lg font-bold text-white disabled:opacity-40"
+                      >
+                        +
+                      </button>
+                    </div>
+                    <span className="font-mono text-sm font-black text-white">
+                      {formatPrice(unitWithExtras * item.quantity)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="pb-safe shrink-0 space-y-2 border-t border-slate-800 bg-slate-950 px-4 pt-3">
+            {roundTarget ? (
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
+                Se agregarán como ronda al pedido #{roundTicket}.
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  list="mesero-tables"
+                  value={cart.tableLabel}
+                  onChange={(e) => cart.setTableLabel(e.target.value)}
+                  placeholder="Mesa *"
+                  aria-label="Mesa"
+                  autoComplete="off"
+                  className={`h-11 w-full rounded-lg border bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                    needsTable
+                      ? "border-amber-400/70 animate-name-glow"
+                      : "border-slate-700 focus:border-primary"
+                  }`}
+                />
+                <datalist id="mesero-tables">
+                  {TABLE_OPTIONS.map((table) => (
+                    <option key={table} value={table} />
+                  ))}
+                </datalist>
+                <input
+                  type="text"
+                  value={cart.customerName}
+                  onChange={(e) => cart.setCustomerName(e.target.value)}
+                  placeholder="Cliente (opcional)"
+                  aria-label="Cliente"
+                  className="h-11 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:border-primary focus:outline-none"
+                />
+              </div>
+            )}
+
+            {error && (
+              <p
+                role="alert"
+                className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-semibold text-red-300"
+              >
+                ⚠ {error}
+              </p>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+                Total
+              </span>
+              <span className="font-mono text-xl font-black text-white">
+                {formatPrice(cartTotal)}
+              </span>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleClear}
+                className="h-12 shrink-0 rounded-xl border border-red-500/40 bg-red-500/10 px-3 text-sm font-bold text-red-300 disabled:opacity-40"
+              >
+                Limpiar
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={submit}
+                className={`h-12 flex-1 rounded-xl px-4 text-sm font-black text-white shadow transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                  roundTarget
+                    ? "bg-primary hover:bg-primary/90"
+                    : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
+              >
+                {busy
+                  ? "Enviando…"
+                  : roundTarget
+                    ? "Agregar ronda"
+                    : "Enviar a Caja"}
+              </button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

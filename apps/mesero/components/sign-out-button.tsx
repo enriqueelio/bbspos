@@ -27,7 +27,7 @@ export function SignOutButton() {
       disabled={busy}
       title="Salir y cambiar de usuario"
       aria-label="Salir"
-      className="inline-flex h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 text-sm font-bold text-white transition-colors hover:border-red-600 hover:bg-red-600 disabled:opacity-50"
+      className="inline-flex h-11 items-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-3 text-sm font-bold text-white transition-colors hover:border-red-600 hover:bg-red-600 disabled:opacity-50"
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

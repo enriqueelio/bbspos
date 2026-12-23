@@ -1,31 +1,43 @@
 import { getRequiredSession } from "@/lib/session";
-import { PosTerminal } from "@/components/pos/pos-terminal";
+import { MeseroTerminal } from "@/components/pos/mesero-terminal";
 import { SignOutButton } from "@/components/sign-out-button";
 import { PwaInstallBanner } from "@/components/pwa-install-banner";
-import { getPosCatalog } from "@/actions/pos";
+import { getOpenOrders, getPosCatalog } from "@/actions/pos";
 
 export default async function MeseroPage() {
   const session = await getRequiredSession();
-  const catalog = await getPosCatalog();
+  const [catalog, orders] = await Promise.all([
+    getPosCatalog(),
+    getOpenOrders(),
+  ]);
 
   return (
-    <main className="flex h-screen flex-col overflow-hidden">
-      <div className="mx-auto w-full max-w-[950px] px-4 pt-6 shrink-0">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
-          <div className="flex items-center gap-2 font-bold">
-            <span className="inline-block h-6 w-6 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-700" />
-            <span>BBSPOS Mesero</span>
+    <main className="flex h-[100dvh] flex-col overflow-hidden bg-slate-950">
+      <header className="shrink-0 border-b border-slate-800 bg-slate-950 pt-safe">
+        <div className="mx-auto flex w-full max-w-[950px] items-center justify-between gap-2 px-3 py-2 lg:px-6">
+          <div className="flex min-w-0 items-center gap-2 font-bold">
+            <span className="inline-block h-5 w-5 shrink-0 rounded-full bg-gradient-to-br from-emerald-400 to-emerald-700" />
+            <span className="truncate text-sm sm:text-base">
+              BBSPOS Mesero
+            </span>
           </div>
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-muted-foreground">
+          <div className="flex shrink-0 items-center gap-2">
+            <span
+              title={session.user.name ?? ""}
+              className="max-w-[7rem] truncate text-xs text-muted-foreground sm:max-w-[180px] sm:text-sm"
+            >
               {session.user.name ?? ""}
             </span>
             <SignOutButton />
           </div>
         </div>
-      </div>
-      <div className="mx-auto w-full max-w-[950px] min-h-0 flex-1 px-4 lg:px-6">
-        <PosTerminal catalog={catalog} />
+      </header>
+      <div className="mx-auto flex min-h-0 w-full max-w-[950px] flex-1 flex-col overflow-hidden">
+        <MeseroTerminal
+          catalog={catalog}
+          initialOrders={orders}
+          userId={session.user.id}
+        />
       </div>
       <PwaInstallBanner appName="BBSPOS Mesero" />
     </main>

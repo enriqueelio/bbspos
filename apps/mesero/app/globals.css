@@ -48,7 +48,16 @@
 
   body {
     height: 100vh;
+    height: 100dvh;
     overflow: hidden;
+  }
+
+  .pt-safe {
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .pb-safe {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
   }
 
   /* Ocultar barras de desplazamiento en toda la app (terminal táctil) manteniendo
@@ -67,6 +76,16 @@
     -webkit-overflow-scrolling: touch;
     overflow-y: auto;
     overscroll-behavior-y: contain;
+  }
+
+  /* Carrusel horizontal nativo: permite arrastre táctil en ambos sentidos,
+     no encadena el gesto horizontal al navegador y conserva el gesto vertical. */
+  .scroll-x {
+    overflow-x: auto;
+    overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
+    overscroll-behavior-x: contain;
   }
 
   body {

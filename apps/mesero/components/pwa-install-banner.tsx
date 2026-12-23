@@ -26,8 +26,12 @@ export function PwaInstallBanner({ appName }: { appName: string }) {
 
     if (isLocalhost) return;
 
-    const dismissed = localStorage.getItem(DISMISS_KEY);
-    if (dismissed) return;
+    try {
+      const dismissed = localStorage.getItem(DISMISS_KEY);
+      if (dismissed) return;
+    } catch {
+      // Almacenamiento no disponible: se muestra igual.
+    }
 
     setShow(true);
   }, []);
@@ -35,42 +39,34 @@ export function PwaInstallBanner({ appName }: { appName: string }) {
   if (!show) return null;
 
   const dismiss = () => {
-    localStorage.setItem(DISMISS_KEY, "1");
+    try {
+      localStorage.setItem(DISMISS_KEY, "1");
+    } catch {
+      // Almacenamiento no disponible: se oculta solo en esta sesión.
+    }
     setShow(false);
   };
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-50 border-t border-white/10 bg-slate-900/95 px-4 py-3 text-sm text-slate-200 backdrop-blur-md">
-      <div className="mx-auto flex max-w-3xl items-start gap-3">
-        <div className="flex-1">
+    <div className="shrink-0 border-t border-white/10 bg-slate-900 px-4 pt-2.5 pb-safe text-sm text-slate-200">
+      <div className="mx-auto flex max-w-3xl items-center gap-3">
+        <div className="min-w-0 flex-1">
           <p className="font-semibold text-white">
-            Instalar {appName} en tu tablet
+            Instalar {appName} en tu dispositivo
           </p>
-          <ol className="mt-1 list-inside list-decimal space-y-1 text-slate-400">
-            <li>
-              Toca el{" "}
-              <span className="font-mono text-slate-300">menú ⋯</span> en la
-              barra de direcciones.
-            </li>
-            <li>
-              Selecciona{" "}
-              <span className="font-medium text-slate-200">
-                &quot;Agregar a la pantalla de inicio&quot;
-              </span>
-              .
-            </li>
-            <li>
-              Confirma y toca{" "}
-              <span className="font-medium text-slate-200">&quot;Agregar&quot;</span>.
-            </li>
-          </ol>
-          <p className="mt-2 text-xs text-slate-500">
-            La app se abrirá sin barra de direcciones, como una app nativa.
+          <p className="mt-0.5 text-xs leading-snug text-slate-400">
+            Abre el menú{" "}
+            <span className="font-mono text-slate-300">⋯</span> y elige{" "}
+            <span className="font-medium text-slate-200">
+              &quot;Agregar a la pantalla de inicio&quot;
+            </span>
+            .
           </p>
         </div>
         <button
+          type="button"
           onClick={dismiss}
-          className="mt-1 shrink-0 rounded-md px-3 py-1 text-xs font-medium text-slate-400 hover:bg-white/10 hover:text-white"
+          className="h-11 shrink-0 rounded-md px-3 text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white"
         >
           Cerrar
         </button>

@@ -199,6 +199,7 @@ interface ComandaItem {
   bobaTypeName: string | null;
   menuItemName: string | null;
   menuItemOptionName: string | null;
+  menuItemDetail: string | null;
   unitPrice: number;
   quantity: number;
   toppings: { toppingName: string; unitPrice: number }[];
@@ -209,12 +210,14 @@ type ComandaDeliveryType = "MESA" | "LLEVAR" | "DELIVERY";
 interface ComandaOrder {
   seq: number | null;
   daySeq: number | null;
+  tableLabel?: string | null;
   customerName: string | null;
   notes: string | null;
   deliveryType: ComandaDeliveryType | null;
   createdAt: Date;
   total: number;
   items: ComandaItem[];
+  isRound?: boolean;
   /** Hora pactada de una reserva (se imprime "Reserva: HH:MM" bajo el tipo). */
   scheduledFor?: Date | null;
   /** Minutos antes de la hora pactada para avisar de la reserva. */
@@ -301,9 +304,16 @@ export function formatComanda(order: ComandaOrder): string {
 
   lines.push(repeat("=", WIDTH));
   lines.push(centered("BIBOSI"));
-  lines.push(centered(`COMANDA #${String(order.daySeq ?? order.seq ?? 0).padStart(5, "0")}`));
+  lines.push(
+    centered(
+      `COMANDA${order.isRound ? " RONDA" : ""} #${String(order.daySeq ?? order.seq ?? 0).padStart(3, "0")}`,
+    ),
+  );
   lines.push(repeat("=", WIDTH));
 
+  if (order.tableLabel) {
+    lines.push(...wrap(`Mesa: ${order.tableLabel}`, WIDTH));
+  }
   if (order.customerName) {
     lines.push(...wrap(`Cliente: ${order.customerName}`, WIDTH));
   }
@@ -344,6 +354,11 @@ export function formatComanda(order: ComandaOrder): string {
           item.bobaTypeName ?? "",
         )}`;
     lines.push(pricedRow(baseLabel, item.unitPrice * item.quantity));
+    if (item.menuItemDetail) {
+      for (const detailLine of wrap(item.menuItemDetail, WIDTH - 2)) {
+        lines.push(`  ${detailLine}`);
+      }
+    }
     const toppingGroups = new Map<string, { count: number; total: number }>();
     for (const topping of item.toppings) {
       const g = toppingGroups.get(topping.toppingName) ?? { count: 0, total: 0 };

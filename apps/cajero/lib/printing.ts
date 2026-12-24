@@ -401,10 +401,13 @@ function wrap(text: string, width: number): string[] {
 
 /** Formatea la comanda como texto plano para impresora de tickets. Con
  *  `station` se imprime solo esa estación (los ítems ya vienen filtrados) y el
- *  encabezado lo indica. */
+ *  encabezado lo indica. `sharedStations` indica que el pedido se reparte
+ *  entre Cocina y Cafetería; solo en ese caso se imprime el subtotal por
+ *  estación además del total general. */
 export function formatComanda(
   order: ComandaOrder,
   station?: KitchenStation,
+  sharedStations = false,
 ): string {
   const lines: string[] = [];
 
@@ -483,7 +486,7 @@ export function formatComanda(
   }
 
   lines.push(repeat("-", WIDTH));
-  if (station) {
+  if (station && sharedStations) {
     const stationTotal = order.items.reduce(
       (sum, item) => sum + comandaItemTotal(item),
       0,
@@ -536,13 +539,16 @@ export async function printComandas(
     grouped[station].push(item);
   }
 
+  const sharedStations =
+    grouped[KitchenStation.COCINA].length > 0 &&
+    grouped[KitchenStation.CAFETERIA].length > 0;
   let printed = 0;
   for (const station of [KitchenStation.COCINA, KitchenStation.CAFETERIA]) {
     const items = grouped[station];
     if (items.length === 0) continue;
     await printText(
       settings,
-      formatComanda({ ...order, items }, station),
+      formatComanda({ ...order, items }, station, sharedStations),
       {
         ...job,
         title:

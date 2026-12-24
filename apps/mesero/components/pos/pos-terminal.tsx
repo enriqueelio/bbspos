@@ -53,6 +53,26 @@ function getRequiredSauces(
   );
 }
 
+function optionRank(name: string): number {
+  const match = name.toLowerCase().match(/^(\d+(?:[.,]\d+)?)\s*(l|litro|litros|ml)?/);
+  if (!match) return 0;
+  const value = Number(match[1].replace(",", "."));
+  const unit = match[2];
+  return unit === "l" || unit === "litro" || unit === "litros"
+    ? value * 1000
+    : value;
+}
+
+function sortVariantOptions(options: MenuItemView["options"]) {
+  return [...options].sort((a, b) => optionRank(a.name) - optionRank(b.name));
+}
+
+function cardLabel(item: MenuItemView): string {
+  return item.category === "ALITA"
+    ? item.name.replace(/^alitas\s+/i, "")
+    : item.name;
+}
+
 function firstActiveCategory(catalog: Catalog): FlavorCategoryType {
   return (
     CATEGORIES.find((c) =>
@@ -802,16 +822,34 @@ export function PosTerminal({
                   <button
                     key={item.id}
                     type="button"
-                    title={item.description ?? `Agregar ${item.name}`}
+                    title={item.description ?? `Agregar ${cardLabel(item)}`}
                     onClick={() => tapCartaItem(item)}
-                    className="min-h-[72px] w-full rounded-xl border-2 border-slate-700 bg-slate-800 p-3 text-left text-sm font-bold leading-tight whitespace-normal break-words text-white transition-transform active:scale-95 hover:border-primary hover:bg-slate-700"
+                    className="flex min-h-[80px] w-full flex-col justify-between rounded-xl border-2 border-slate-700 bg-slate-800 p-2.5 text-left transition-transform active:scale-95 hover:border-primary hover:bg-slate-700"
                   >
-                    {item.name}
-                    <span className="mt-1 block text-xs font-semibold text-slate-300">
-                      {item.options.length > 0
-                        ? "Elegir variante"
-                        : formatPrice(item.price)}
+                    <span className="line-clamp-2 text-xs font-semibold leading-tight text-white">
+                      {cardLabel(item)}
                     </span>
+                    {item.options.length > 0 ? (
+                      <span className="mt-2 flex flex-col items-end gap-0.5 text-[10px] leading-tight">
+                        {sortVariantOptions(item.options).map((option) => (
+                          <span
+                            key={option.id}
+                            className="flex items-baseline gap-1"
+                          >
+                            <span className="capitalize text-slate-300">
+                              {option.name}
+                            </span>
+                            <span className="font-mono font-bold text-emerald-400">
+                              {formatPrice(option.price)}
+                            </span>
+                          </span>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="self-end font-mono text-sm font-bold text-emerald-400">
+                        {formatPrice(item.price)}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -852,13 +890,7 @@ export function PosTerminal({
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
-                {[...variantItem.options]
-                  .sort(
-                    (a, b) =>
-                      Number(a.name.match(/^(\d+)/)?.[1] ?? 0) -
-                      Number(b.name.match(/^(\d+)/)?.[1] ?? 0),
-                  )
-                  .map((option) => {
+                {sortVariantOptions(variantItem.options).map((option) => {
                     const active = variantSize?.id === option.id;
                     return (
                       <button

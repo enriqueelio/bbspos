@@ -33,7 +33,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="es">
-      <body className="h-[100dvh] overflow-hidden bg-slate-950 font-sans text-slate-50 antialiased">
+      <body className="app-height overflow-hidden bg-slate-950 font-sans text-slate-50 antialiased">
         {children}
         <ServiceWorkerRegister />
       </body>

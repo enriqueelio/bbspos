@@ -47,9 +47,14 @@
   }
 
   body {
-    height: 100vh;
+    height: 100%;
     height: 100dvh;
     overflow: hidden;
+  }
+
+  .app-height {
+    height: 100%;
+    height: 100dvh;
   }
 
   .pt-safe {

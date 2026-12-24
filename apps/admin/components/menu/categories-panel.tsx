@@ -20,7 +20,15 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { Eye, EyeOff, GripVertical, ImageIcon, Pencil, Plus } from "lucide-react";
+import {
+  Eye,
+  EyeOff,
+  GripVertical,
+  ImageIcon,
+  ImagePlus,
+  Pencil,
+  Plus,
+} from "lucide-react";
 import {
   Badge,
   Button,
@@ -254,7 +262,16 @@ function CategoryImageField({
         variant="outline"
         size="sm"
         disabled={busy}
-        title="Subir o cambiar la imagen de fondo de la tarjeta"
+        aria-label={
+          imageUrl
+            ? `Cambiar imagen de ${label}`
+            : `Agregar imagen a ${label}`
+        }
+        title={
+          imageUrl
+            ? "Cambiar la imagen de fondo de la tarjeta"
+            : "Agregar una imagen de fondo a la tarjeta"
+        }
         onClick={() => inputRef.current?.click()}
       >
         {busy ? (
@@ -262,7 +279,7 @@ function CategoryImageField({
         ) : imageUrl ? (
           <ImageIcon className="h-4 w-4" />
         ) : (
-          <Plus className="h-4 w-4" />
+          <ImagePlus className="h-4 w-4" />
         )}
       </Button>
       {imageUrl && (

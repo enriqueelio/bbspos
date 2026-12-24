@@ -24,3 +24,4 @@ export * from "./icons/category-icons";
 export * from "./components/pwa/pwa-register";
 export * from "./components/pwa/pwa-update-prompt";
 export * from "./components/pwa/pwa-install-button";
+export * from "./components/lunch-stock-badge";

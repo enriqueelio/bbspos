@@ -261,6 +261,19 @@ export interface Catalog {
   /** Categorías de la barra del cajero, en su orden de lectura (activas y
    *  visibles en barra). Mesero y store la usan para sus pestañas de carta. */
   categories: CategoryView[];
+  /** El Menú del Día sigue abierto para la jornada de hoy (antes de las 16:00
+   *  en America/La_Paz). Lo calcula el servidor; las terminales no usan reloj local. */
+  lunchMenuOpen: boolean;
+}
+
+/** Unidades que esta caja todavía puede agregar al ticket. `null` cuando el
+ *  plato no tiene cantidad programada, en cuyo caso no hay nada que contar. */
+export function addableUnits(
+  state: LunchStockState | null | undefined,
+): number | null {
+  if (!state) return null;
+  if (state.remaining == null) return null;
+  return state.remaining - state.heldByMe;
 }
 
 export interface DrinkSelection {

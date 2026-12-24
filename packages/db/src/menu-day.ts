@@ -18,7 +18,15 @@
 import { Prisma } from "@prisma/client";
 import { isMenuItemActiveOnWeekday, zonedWeekday } from "@bbspos/types";
 import { prisma } from "./index";
-import { zonedDateKey, shiftDayKey, zonedDayBounds } from "./daily-report";
+import { zonedDateKey, zonedMinutes, shiftDayKey, zonedDayBounds } from "./daily-report";
+
+/** Hora local (America/La_Paz) en la que cierra el Menú del Día. */
+export const LUNCH_CUTOFF_MINUTES = 16 * 60;
+
+/** El Menú del Día ya cerró para hoy (desde las 16:00 locales). */
+export function isLunchCutoffPassed(now: Date = new Date()): boolean {
+  return zonedMinutes(now) >= LUNCH_CUTOFF_MINUTES;
+}
 
 /** Cliente de Prisma: el singleton o el `tx` de una transacción. */
 export type DbClient = Prisma.TransactionClient;

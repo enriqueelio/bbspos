@@ -1,4 +1,9 @@
-import { prisma, todayMenuItems, cartaMenuItems } from "@bbspos/db";
+import {
+  prisma,
+  todayMenuItems,
+  cartaMenuItems,
+  isLunchCutoffPassed,
+} from "@bbspos/db";
 import { PROMOS_CATEGORY_KEY, type Catalog } from "@bbspos/types";
 
 export async function getCatalog(): Promise<Catalog> {
@@ -84,6 +89,7 @@ export async function getCatalog(): Promise<Catalog> {
         color: c.color,
         imageUrl: c.imageUrl,
       })),
+    lunchMenuOpen: !isLunchCutoffPassed(),
   };
 }
 

@@ -2,18 +2,15 @@
 
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
-import { Role } from "@bbspos/types";
 import { prisma } from "@bbspos/db";
 import { compare } from "bcryptjs";
-
-/** Roles que pueden operar el terminal de toma de pedidos del mesero. */
-const ALLOWED_ROLES = [Role.MESERO, Role.CAJERO, Role.ADMIN, Role.SUPER_ADMIN];
+import { hasOrderAccess } from "@/lib/session";
 
 /** Valida que la sesión tenga un rol con acceso a la app del mesero. */
 export async function ensureOrderAccess(): Promise<boolean> {
   const session = await getServerSession(authOptions);
   if (!session?.user?.role) return false;
-  return ALLOWED_ROLES.includes(session.user.role);
+  return hasOrderAccess(session.user.role);
 }
 
 /** Detecta si una cuenta existe y está desactivada (para diferenciar mensajes). */

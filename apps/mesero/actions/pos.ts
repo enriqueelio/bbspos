@@ -1,12 +1,18 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
 import {
   prisma,
   cartaMenuItems,
+  todayMenuItems,
+  lunchStockByItem,
   todayKey,
   assertLunchCapacity,
   LunchCapacityError,
+  consumeCartLunchHolds,
+  touchCartLunchHolds,
+  isLunchCutoffPassed,
   dayBounds,
   type Prisma,
 } from "@bbspos/db";
@@ -18,9 +24,11 @@ import {
   zonedWeekday,
   type CartItem,
   type Catalog,
+  type LunchStockState,
   type Order,
 } from "@bbspos/types";
 import { getRequiredSession } from "@/lib/session";
+import { CART_ID_COOKIE } from "@/lib/cart-id";
 import { printText, formatComanda, getPrinterConfig } from "@/lib/printing";
 import productosTiempoData from "../../../data/productos-tiempo.json";
 
@@ -345,33 +353,49 @@ function roundBlockReason(order: {
   return null;
 }
 
-export async function getPosCatalog(): Promise<Catalog> {
-  const [sizes, flavors, bobaTypes, drinkPrices, toppings, cartaItems, categories] =
-    await Promise.all([
-      prisma.size.findMany({
-        where: { available: true },
-        orderBy: { oz: "asc" },
-      }),
-      prisma.flavor.findMany({
-        where: { available: true },
-        include: { categories: true },
-        orderBy: { name: "asc" },
-      }),
-      prisma.bobaType.findMany({
-        where: { available: true },
-        orderBy: { name: "asc" },
-      }),
-      prisma.drinkPrice.findMany({ orderBy: { category: "asc" } }),
-      prisma.topping.findMany({
-        where: { available: true },
-        orderBy: { name: "asc" },
-      }),
-      cartaMenuItems(),
-      prisma.category.findMany({
-        where: { isActive: true, visibleInBar: true },
-        orderBy: { order: "asc" },
-      }),
-    ]);
+export async function getPosCatalog(
+  cartIdArg?: string | null,
+): Promise<Catalog> {
+  await getRequiredSession();
+  const jar = await cookies();
+  const cartId = cartIdArg ?? jar.get(CART_ID_COOKIE)?.value ?? null;
+
+  const [
+    sizes,
+    flavors,
+    bobaTypes,
+    drinkPrices,
+    toppings,
+    menuItems,
+    cartaItems,
+    categories,
+  ] = await Promise.all([
+    prisma.size.findMany({
+      where: { available: true },
+      orderBy: { oz: "asc" },
+    }),
+    prisma.flavor.findMany({
+      where: { available: true },
+      include: { categories: true },
+      orderBy: { name: "asc" },
+    }),
+    prisma.bobaType.findMany({
+      where: { available: true },
+      orderBy: { name: "asc" },
+    }),
+    prisma.drinkPrice.findMany({ orderBy: { category: "asc" } }),
+    prisma.topping.findMany({
+      where: { available: true },
+      orderBy: { name: "asc" },
+    }),
+    todayMenuItems(),
+    cartaMenuItems(),
+    prisma.category.findMany({
+      where: { isActive: true, visibleInBar: true },
+      orderBy: { order: "asc" },
+    }),
+  ]);
+
   const visibleCartaItems = cartaItems.filter(
     (item) => item.category !== "ALMUERZO",
   );
@@ -386,8 +410,14 @@ export async function getPosCatalog(): Promise<Catalog> {
       imageUrl?: string | null;
       isMixtas: boolean;
       requiredSauces: number | null;
-      options?: { id: string; name: string; price: number; requiredSauces: number | null }[];
+      options?: {
+        id: string;
+        name: string;
+        price: number;
+        requiredSauces: number | null;
+      }[];
     },
+    lunchStock: LunchStockState | null = null,
   ) => ({
     id: mi.id,
     name: mi.name,
@@ -398,8 +428,17 @@ export async function getPosCatalog(): Promise<Catalog> {
     isMixtas: mi.isMixtas,
     requiredSauces: mi.requiredSauces,
     options: mi.options ?? [],
-    lunchStock: null,
+    lunchStock,
   });
+
+  const [lunchStock] = await Promise.all([
+    lunchStockByItem(
+      menuItems.map((mi) => ({ id: mi.id, name: mi.name })),
+      todayKey(),
+      { excludeCartId: cartId },
+    ),
+    cartId ? touchCartLunchHolds(cartId) : Promise.resolve(0),
+  ]);
 
   return {
     sizes,
@@ -413,8 +452,10 @@ export async function getPosCatalog(): Promise<Catalog> {
     bobaTypes,
     drinkPrices,
     toppings,
-    menuItems: [],
-    cartaItems: visibleCartaItems.map(toMenuItemView),
+    menuItems: menuItems.map((mi) =>
+      toMenuItemView(mi, lunchStock.get(mi.id) ?? null),
+    ),
+    cartaItems: visibleCartaItems.map((mi) => toMenuItemView(mi)),
     categories: categories
       .filter((c) => c.key !== "ALMUERZO")
       .filter(
@@ -429,6 +470,7 @@ export async function getPosCatalog(): Promise<Catalog> {
         color: c.color,
         imageUrl: c.imageUrl,
       })),
+    lunchMenuOpen: !isLunchCutoffPassed(),
   };
 }
 
@@ -450,8 +492,9 @@ export async function getOpenOrders(): Promise<Order[]> {
 export async function createPosOrder(
   items: CartItem[],
   customerName?: string,
-  deliveryType?: "MESA" | "LLEVAR" | null,
+  deliveryType?: string | null,
   tableLabel?: string | null,
+  cartId?: string | null,
 ): Promise<
   | {
       ok: true;
@@ -468,6 +511,21 @@ export async function createPosOrder(
   if (items.length === 0) {
     return actionFailure("El carrito está vacío.");
   }
+
+  const resolvedDelivery = deliveryType ?? "MESA";
+  if (resolvedDelivery !== "MESA" && resolvedDelivery !== "LLEVAR") {
+    return actionFailure("La modalidad seleccionada no está disponible.");
+  }
+  const orderType: "MESA" | "LLEVAR" = resolvedDelivery;
+  const trimmedTable = tableLabel?.trim() || null;
+  if (orderType === "MESA" && !trimmedTable) {
+    return actionFailure("Indica la mesa antes de enviar el pedido.");
+  }
+  const storedTable = orderType === "LLEVAR" ? null : trimmedTable;
+
+  const jar = await cookies();
+  const effectiveCartId =
+    cartId ?? jar.get(CART_ID_COOKIE)?.value ?? "";
 
   let priced: Awaited<ReturnType<typeof priceOrderItems>>;
   try {
@@ -489,7 +547,12 @@ export async function createPosOrder(
     });
 
     order = await prisma.$transaction(async (tx) => {
-      await assertLunchCapacity(tx, "", lunchDemand(items), todayKey());
+      await assertLunchCapacity(
+        tx,
+        effectiveCartId,
+        lunchDemand(items),
+        todayKey(),
+      );
 
       const first = await tx.order.findFirst({
         orderBy: { seq: "desc" },
@@ -505,11 +568,11 @@ export async function createPosOrder(
       });
       const daySeq = (last?.daySeq ?? 0) + 1;
 
-      return tx.order.create({
+      const created = await tx.order.create({
         data: {
           customerName: customerName?.trim() || null,
-          tableLabel: tableLabel?.trim() || null,
-          deliveryType: deliveryType ?? "MESA",
+          tableLabel: storedTable,
+          deliveryType: orderType,
           status: OrderStatus.ACEPTADO,
           seq,
           orderDate,
@@ -522,6 +585,8 @@ export async function createPosOrder(
           },
         },
       });
+      await consumeCartLunchHolds(tx, effectiveCartId);
+      return created;
     });
   } catch (e) {
     const expected = expectedErrorMessage(e);
@@ -567,6 +632,7 @@ export async function createPosOrder(
 export async function addOrderRound(
   orderId: string,
   items: CartItem[],
+  cartId?: string | null,
 ): Promise<
   | {
       ok: true;
@@ -582,6 +648,10 @@ export async function addOrderRound(
   if (items.length === 0) {
     return actionFailure("El carrito está vacío.");
   }
+
+  const jar = await cookies();
+  const effectiveCartId =
+    cartId ?? jar.get(CART_ID_COOKIE)?.value ?? "";
 
   const now = new Date();
   let priced: Awaited<ReturnType<typeof priceOrderItems>>;
@@ -614,7 +684,12 @@ export async function addOrderRound(
         throw new OrderActionError(txBlocked);
       }
 
-      await assertLunchCapacity(tx, "", lunchDemand(items), todayKey());
+      await assertLunchCapacity(
+        tx,
+        effectiveCartId,
+        lunchDemand(items),
+        todayKey(),
+      );
 
       const existingIds = new Set(order.items.map((item) => item.id));
       const updated = await tx.order.update({
@@ -626,6 +701,7 @@ export async function addOrderRound(
         },
         include: printInclude,
       });
+      await consumeCartLunchHolds(tx, effectiveCartId);
       return {
         updated,
         newItems: updated.items.filter((item) => !existingIds.has(item.id)),

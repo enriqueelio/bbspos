@@ -76,8 +76,15 @@ export function OpenOrdersView({
     if (!q) return ordered;
     return ordered.filter((order) => {
       const ticket = String(ticketOf(order)).padStart(3, "0");
+      const mode =
+        order.orderType === "LLEVAR"
+          ? "para llevar"
+          : order.orderType === "DELIVERY"
+            ? "delivery"
+            : "mesa";
       return (
         ticket.includes(q) ||
+        mode.includes(q) ||
         (order.tableLabel ?? "").toLowerCase().includes(q) ||
         (order.customerName ?? "").toLowerCase().includes(q)
       );
@@ -195,11 +202,19 @@ export function OpenOrdersView({
                           <span className="rounded-lg bg-slate-800 px-2 py-0.5 font-mono text-base font-black text-white">
                             #{String(ticketOf(order)).padStart(3, "0")}
                           </span>
-                          {table ? (
-                            <span className="rounded-lg bg-primary/20 px-2 py-0.5 text-base font-black text-primary">
-                              {table}
+                          {order.orderType === "LLEVAR" ? (
+                            <span className="rounded-lg bg-sky-500/20 px-2 py-0.5 text-base font-black text-sky-300">
+                              Para llevar
                             </span>
-                          ) : null}
+                          ) : order.orderType === "DELIVERY" ? (
+                            <span className="rounded-lg bg-sky-500/20 px-2 py-0.5 text-base font-black text-sky-300">
+                              Delivery
+                            </span>
+                          ) : (
+                            <span className="rounded-lg bg-primary/20 px-2 py-0.5 text-base font-black text-primary">
+                              {table || "Mesa"}
+                            </span>
+                          )}
                           {order.customerName ? (
                             <span className="truncate text-base font-bold text-white">
                               {order.customerName}
@@ -320,7 +335,15 @@ export function OpenOrdersView({
                 ? `¿Marcar el pedido #${String(ticketOf(confirmDeliver)).padStart(
                     3,
                     "0",
-                  )}${confirmDeliver.tableLabel ? ` (${confirmDeliver.tableLabel})` : ""} como entregado?`
+                  )}${
+                    confirmDeliver.orderType === "LLEVAR"
+                      ? " (Para llevar)"
+                      : confirmDeliver.orderType === "DELIVERY"
+                        ? " (Delivery)"
+                        : confirmDeliver.tableLabel
+                          ? ` (${confirmDeliver.tableLabel})`
+                          : ""
+                  } como entregado?`
                 : ""}
             </DialogDescription>
           </DialogHeader>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 import {
   CATEGORY_ICONS,
@@ -9,27 +10,45 @@ import {
   DialogContent,
   DialogDescription,
   DialogTitle,
+  LunchStockBadgeView,
 } from "@bbspos/ui";
 import {
+  addableUnits,
   FlavorCategory,
   FlavorCategoryList,
   FlavorCategoryLabel,
   cartItemUnitTotal,
   formatPrice,
+  isLunchItem,
+  type CartItem,
   type Catalog,
   type Flavor,
   type FlavorCategory as FlavorCategoryType,
+  type LunchStockState,
   type MenuItemView,
   type Order,
   type Size,
   type Topping,
 } from "@bbspos/types";
 import { addOrderRound, createPosOrder, reprintOrder } from "@/actions/pos";
-import { usePosCart } from "./pos-cart-store";
+import {
+  holdLunchUnits,
+  syncLunchHolds,
+  unholdLunchUnits,
+} from "@/actions/lunch-stock";
+import { getPosState, usePosCart } from "./pos-cart-store";
 
 const CATEGORIES = FlavorCategoryList;
 const TABLE_OPTIONS = Array.from({ length: 12 }, (_, i) => `Mesa ${i + 1}`);
 const BUBAS_PANE = "BUBAS";
+const NO_STOCK: LunchStockState = {
+  planned: null,
+  sold: 0,
+  held: 0,
+  heldByMe: 0,
+  remaining: null,
+  lowThreshold: 5,
+};
 
 // ===== Alitas: sabores simples y salsas de las alitas mixtas =====
 // Las alitas simples vienen bañadas en su salsa; las Alitas Mixtas obligan a
@@ -126,6 +145,7 @@ export function PosTerminal({
   onOrderCommitted?: () => void;
   onRoundCompleted?: () => void;
 }) {
+  const router = useRouter();
   const cart = usePosCart(userId);
   const [activePane, setActivePane] = useState<string | null>(null);
   const [bubaCategory, setBubaCategory] = useState<FlavorCategoryType>(
@@ -154,10 +174,17 @@ export function PosTerminal({
     error: string | null;
   } | null>(null);
   const [reprinting, setReprinting] = useState(false);
+  const [stockOverrides, setStockOverrides] = useState<
+    Record<string, LunchStockState>
+  >({});
+  const didMount = useRef(false);
 
   // Al entrar (montar) se dejan los selectores en blanco para arrancar
-  // un pedido nuevo sin arrastrar selecciones.
+  // un pedido nuevo sin arrastrar selecciones. En refrescos posteriores del
+  // catálogo se conserva el producto en construcción y la categoría abierta.
   useEffect(() => {
+    if (didMount.current) return;
+    didMount.current = true;
     setSizeId("");
     setBobaTypeId("");
     setSelectedFlavorId(null);
@@ -169,6 +196,47 @@ export function PosTerminal({
     setBubaCategory(firstActiveCategory(catalog));
     setActivePane(null);
   }, [catalog]);
+
+  // El catálogo es la fuente de las cantidades al refrescarse; las
+  // sobreescrituras propias solo cubren hasta el siguiente refresco.
+  useEffect(() => {
+    setStockOverrides({});
+  }, [catalog]);
+
+  /** Deja los apartados de esta caja iguales a las líneas de almuerzo del ticket
+   *  y avisa si otra caja se llevó alguna mientras tanto. */
+  function syncTicketHolds() {
+    if (!cart.cartId) return;
+    const live = getPosState();
+    syncLunchHolds(
+      cart.cartId,
+      live.items
+        .filter(isLunchItem)
+        .map((item) => ({
+          menuItemId: item.menuItemId,
+          quantity: item.quantity,
+        })),
+    )
+      .then(({ lost }) => {
+        if (lost.length === 0) return;
+        setError(
+          `Otra caja tomó ${lost.join(", ")}. Quita esa línea o ajusta el pedido.`,
+        );
+        router.refresh();
+      })
+      .catch(() => {
+        // Sin red o sesión caída: el TTL libera lo que quede.
+      });
+  }
+
+  const didSyncHolds = useRef(false);
+  useEffect(() => {
+    if (didSyncHolds.current) return;
+    didSyncHolds.current = true;
+    syncTicketHolds();
+    // Solo al abrir la terminal: después cada movimiento de línea aparta o libera.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cart.cartId]);
 
   // Catálogo de salsas para las Alitas Mixtas, servido desde la BD.
   useEffect(() => {
@@ -397,6 +465,107 @@ export function PosTerminal({
     setProductQty(1);
   }
 
+  function lunchStockOf(item: MenuItemView): LunchStockState | null {
+    return stockOverrides[item.id] ?? item.lunchStock;
+  }
+
+  function applyStockOverride(menuItemId: string, next: LunchStockState) {
+    setStockOverrides((current) => ({ ...current, [menuItemId]: next }));
+  }
+
+  /** En Mesero un almuerzo sin cuota programada no se vende: se muestra no
+   *  disponible en vez de dejar que el servidor rechace el envío al final. */
+  function lunchBlock(
+    item: MenuItemView,
+  ): "sin-cantidad" | "agotado" | "todo-apartado" | null {
+    const stock = lunchStockOf(item);
+    if (!stock || stock.planned == null || stock.remaining == null) {
+      return "sin-cantidad";
+    }
+    if (stock.remaining <= 0) return "agotado";
+    const addable = addableUnits(stock);
+    return addable != null && addable <= 0 ? "todo-apartado" : null;
+  }
+
+  // Tocar un almuerzo aparta primero la unidad para esta caja y recién después
+  // agrega la línea; si otra caja se llevó lo último, el servidor lo rechaza.
+  async function tapMenuDayItem(menuItem: MenuItemView) {
+    if (lunchBlock(menuItem)) return;
+    setError(null);
+    try {
+      const next = await holdLunchUnits(cart.cartId, menuItem.id, 1);
+      applyStockOverride(menuItem.id, next);
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Otra caja ya tomó ese almuerzo. Actualizando…",
+      );
+      router.refresh();
+      return;
+    }
+    cart.addMenuItem({
+      menuItemId: menuItem.id,
+      name: menuItem.name,
+      category: menuItem.category,
+      categoryName: categoryNameOf(menuItem.category),
+      unitPrice: menuItem.price,
+      optionId: null,
+      optionName: null,
+    });
+    router.refresh();
+  }
+
+  async function changeItemQuantity(item: CartItem, target: number) {
+    const nextQuantity = Math.max(1, target);
+    const delta = nextQuantity - item.quantity;
+    if (delta === 0) return;
+    if (isLunchItem(item) && delta > 0) {
+      setError(null);
+      try {
+        applyStockOverride(
+          item.menuItemId,
+          await holdLunchUnits(cart.cartId, item.menuItemId, delta),
+        );
+      } catch (e) {
+        setError(
+          e instanceof Error
+            ? e.message
+            : "Ya no hay unidades disponibles de ese almuerzo.",
+        );
+        return;
+      }
+    } else if (isLunchItem(item)) {
+      try {
+        const next = await unholdLunchUnits(
+          cart.cartId,
+          item.menuItemId,
+          -delta,
+        );
+        if (next) applyStockOverride(item.menuItemId, next);
+      } catch {
+        // Quitar la línea nunca se bloquea: el TTL libera lo que quede.
+      }
+    }
+    cart.updateQuantity(item.id, nextQuantity);
+  }
+
+  async function removeCartItem(item: CartItem) {
+    if (isLunchItem(item)) {
+      try {
+        const next = await unholdLunchUnits(
+          cart.cartId,
+          item.menuItemId,
+          item.quantity,
+        );
+        if (next) applyStockOverride(item.menuItemId, next);
+      } catch {
+        // Quitar la línea nunca se bloquea: el TTL libera lo que quede.
+      }
+    }
+    cart.removeItem(item.id);
+  }
+
   function printWarningMessage(
     isRound: boolean,
     ticket: string,
@@ -414,7 +583,11 @@ export function PosTerminal({
 
   async function submit() {
     if (cart.items.length === 0) return;
-    if (!roundTarget && cart.tableLabel.trim() === "") {
+    if (
+      !roundTarget &&
+      cart.deliveryType === "MESA" &&
+      cart.tableLabel.trim() === ""
+    ) {
       setError("Indica la mesa antes de enviar el pedido.");
       setTicketOpen(true);
       return;
@@ -424,7 +597,11 @@ export function PosTerminal({
     setToastLeaving(false);
     try {
       if (roundTarget) {
-        const result = await addOrderRound(roundTarget.id, cart.items);
+        const result = await addOrderRound(
+          roundTarget.id,
+          cart.items,
+          cart.cartId,
+        );
         if (!result.ok) {
           setError(result.error);
           setTicketOpen(true);
@@ -454,8 +631,9 @@ export function PosTerminal({
         const result = await createPosOrder(
           cart.items,
           trimmedName === "" ? undefined : trimmedName,
-          "MESA",
-          cart.tableLabel.trim(),
+          cart.deliveryType,
+          cart.deliveryType === "LLEVAR" ? null : cart.tableLabel.trim(),
+          cart.cartId,
         );
         if (!result.ok) {
           setError(result.error);
@@ -495,12 +673,18 @@ export function PosTerminal({
     }
   }
 
-  function handleClear() {
+  async function handleClear() {
     if (!window.confirm("¿Limpiar todo el pedido en curso?")) return;
+    try {
+      await syncLunchHolds(cart.cartId, []);
+    } catch {
+      // Al vaciar el carrito los apartados también vencen solos por TTL.
+    }
     cart.clear();
     resetProductBuilder();
     setError(null);
     setTicketOpen(false);
+    router.refresh();
   }
 
   async function handleReprint() {
@@ -612,7 +796,21 @@ export function PosTerminal({
 
   const selectedSize: Size | undefined = size;
   const needsTable =
-    cart.items.length > 0 && !roundTarget && cart.tableLabel.trim() === "";
+    !roundTarget &&
+    cart.deliveryType === "MESA" &&
+    cart.items.length > 0 &&
+    cart.tableLabel.trim() === "";
+  const menuDayItems = [...catalog.menuItems].sort(
+    (a, b) => b.price - a.price,
+  );
+  const deliveryLabel =
+    cart.deliveryType === "LLEVAR" ? "Para llevar" : "Mesa";
+  const orderModeLabel = (type: string | null | undefined) =>
+    type === "LLEVAR"
+      ? "Para llevar"
+      : type === "DELIVERY"
+        ? "Delivery"
+        : "Mesa";
   const itemCount = cart.items.reduce((sum, item) => sum + item.quantity, 0);
   const cartTotal = cart.items.reduce(
     (sum, item) => sum + cartItemUnitTotal(item) * item.quantity,
@@ -645,6 +843,7 @@ export function PosTerminal({
             <p className="truncate text-sm font-bold text-white">
               #{String(roundTarget.daySeq ?? roundTarget.seq ?? 0).padStart(3, "0")}
               {roundTarget.tableLabel ? ` · ${roundTarget.tableLabel}` : ""}
+              {` · ${orderModeLabel(roundTarget.orderType)}`}
               {roundTarget.customerName ? ` · ${roundTarget.customerName}` : ""}
             </p>
           </div>
@@ -660,6 +859,43 @@ export function PosTerminal({
           )}
         </div>
       )}
+
+      {/* ===== Modalidad del pedido (siempre visible) ===== */}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2 lg:px-4">
+        <span className="text-xs font-black uppercase tracking-widest text-slate-400">
+          Modalidad
+        </span>
+        {roundTarget ? (
+          <span className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm font-bold text-slate-200">
+            {orderModeLabel(roundTarget.orderType)} · se conserva del pedido
+          </span>
+        ) : (
+          <div
+            role="group"
+            aria-label="Modalidad del pedido"
+            className="flex gap-1 rounded-xl border border-slate-700 bg-slate-950 p-1"
+          >
+            {(["MESA", "LLEVAR"] as const).map((type) => {
+              const selected = cart.deliveryType === type;
+              return (
+                <button
+                  key={type}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => cart.setDeliveryType(type)}
+                  className={`h-11 rounded-lg px-3 text-sm font-black transition-colors ${
+                    selected
+                      ? "bg-primary text-white"
+                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  }`}
+                >
+                  {type === "MESA" ? "Mesa" : "Para llevar"}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {/* Toast flotante de confirmación (se desvanece solo) */}
       {toastVisible && (
@@ -784,6 +1020,79 @@ export function PosTerminal({
         className="scroll-touch min-h-0 flex-1 overflow-y-auto p-3 lg:p-6"
       >
         <div className="mx-auto flex max-w-4xl flex-col gap-4">
+          {/* Menú del Día: stock visible y apartado, sin ajuste de cupos. */}
+          {catalog.lunchMenuOpen && menuDayItems.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-black text-white">
+                  Menú del Día
+                </h2>
+                <span className="text-[11px] font-semibold text-slate-400">
+                  Las unidades se apartan al agregarlas
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 lg:grid-cols-4">
+                {menuDayItems.map((menuItem) => {
+                  const stock = lunchStockOf(menuItem);
+                  const block = lunchBlock(menuItem);
+                  const blocked = block !== null;
+                  return (
+                    <div key={menuItem.id} className="relative">
+                      <button
+                        type="button"
+                        disabled={blocked}
+                        title={
+                          block === "sin-cantidad"
+                            ? `${menuItem.name} — no disponible: sin cantidad programada para hoy.`
+                            : block === "agotado"
+                              ? `${menuItem.name} — agotado.`
+                              : block === "todo-apartado"
+                                ? `${menuItem.name} — lo que queda ya está en tu ticket.`
+                                : `Agregar ${menuItem.name}`
+                        }
+                        onClick={() => void tapMenuDayItem(menuItem)}
+                        className={`flex min-h-[80px] w-full flex-col justify-between rounded-xl border-2 p-2.5 text-left transition-transform ${
+                          blocked
+                            ? "cursor-not-allowed border-slate-700 bg-slate-800/40 opacity-60"
+                            : "border-amber-500/50 bg-amber-500/10 active:scale-95 hover:border-amber-400 hover:bg-amber-500/20"
+                        }`}
+                      >
+                        <span
+                          className={`line-clamp-2 pr-7 text-xs font-semibold leading-tight ${
+                            blocked ? "text-slate-400" : "text-amber-100"
+                          }`}
+                        >
+                          {menuItem.name}
+                        </span>
+                        <span className="flex items-end justify-between gap-1">
+                          {blocked && (
+                            <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
+                              {block === "sin-cantidad"
+                                ? "No disponible"
+                                : block === "todo-apartado"
+                                  ? "En tu ticket"
+                                  : "Agotado"}
+                            </span>
+                          )}
+                          <span
+                            className={`self-end font-mono text-sm font-bold ${
+                              blocked ? "text-slate-400" : "text-amber-300"
+                            }`}
+                          >
+                            {formatPrice(menuItem.price)}
+                          </span>
+                        </span>
+                      </button>
+                      <div className="pointer-events-none absolute right-1.5 top-1.5">
+                        <LunchStockBadgeView state={stock ?? NO_STOCK} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {activePane === null && (
             <section className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/70 px-4 py-5 text-center">
               <h2 className="text-lg font-black text-white">Toma el pedido</h2>
@@ -1252,8 +1561,12 @@ export function PosTerminal({
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-xs font-semibold text-slate-300">
                   {roundTarget
-                    ? `Ronda #${roundTicket}`
-                    : cart.tableLabel.trim() || "Pedido en curso"}
+                    ? `Ronda #${roundTicket} · ${orderModeLabel(roundTarget.orderType)}`
+                    : `${deliveryLabel} · ${
+                        cart.deliveryType === "LLEVAR"
+                          ? cart.customerName.trim() || "Pedido en curso"
+                          : cart.tableLabel.trim() || "Mesa por indicar"
+                      }`}
                 </span>
                 <span className="block font-mono text-base font-black text-white">
                   {formatPrice(cartTotal)}
@@ -1359,7 +1672,7 @@ export function PosTerminal({
                       type="button"
                       disabled={busy}
                       aria-label={`Quitar ${itemTitle}`}
-                      onClick={() => cart.removeItem(item.id)}
+                      onClick={() => void removeCartItem(item)}
                       className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-300 disabled:opacity-40"
                     >
                       <X className="h-4 w-4" />
@@ -1372,7 +1685,7 @@ export function PosTerminal({
                         disabled={busy}
                         aria-label={`Quitar una unidad de ${itemTitle}`}
                         onClick={() =>
-                          cart.updateQuantity(item.id, item.quantity - 1)
+                          void changeItemQuantity(item, item.quantity - 1)
                         }
                         className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-lg font-bold text-white disabled:opacity-40"
                       >
@@ -1386,7 +1699,7 @@ export function PosTerminal({
                         disabled={busy}
                         aria-label={`Agregar una unidad de ${itemTitle}`}
                         onClick={() =>
-                          cart.updateQuantity(item.id, item.quantity + 1)
+                          void changeItemQuantity(item, item.quantity + 1)
                         }
                         className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-lg font-bold text-white disabled:opacity-40"
                       >
@@ -1405,38 +1718,55 @@ export function PosTerminal({
           <div className="pb-safe shrink-0 space-y-2 border-t border-slate-800 bg-slate-950 px-4 pt-3">
             {roundTarget ? (
               <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
-                Se agregarán como ronda al pedido #{roundTicket}.
+                Se agregarán como ronda al pedido #{roundTicket} ·{" "}
+                {orderModeLabel(roundTarget.orderType)}.
               </p>
             ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  list="mesero-tables"
-                  value={cart.tableLabel}
-                  onChange={(e) => cart.setTableLabel(e.target.value)}
-                  placeholder="Mesa *"
-                  aria-label="Mesa"
-                  autoComplete="off"
-                  className={`h-11 w-full rounded-lg border bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
-                    needsTable
-                      ? "border-amber-400/70 animate-name-glow"
-                      : "border-slate-700 focus:border-primary"
-                  }`}
-                />
-                <datalist id="mesero-tables">
-                  {TABLE_OPTIONS.map((table) => (
-                    <option key={table} value={table} />
-                  ))}
-                </datalist>
-                <input
-                  type="text"
-                  value={cart.customerName}
-                  onChange={(e) => cart.setCustomerName(e.target.value)}
-                  placeholder="Cliente (opcional)"
-                  aria-label="Cliente"
-                  className="h-11 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:border-primary focus:outline-none"
-                />
-              </div>
+              <>
+                <p className="text-xs font-semibold text-slate-400">
+                  Modalidad:{" "}
+                  <span className="font-black text-white">
+                    {deliveryLabel}
+                  </span>
+                </p>
+                <div
+                  className={
+                    cart.deliveryType === "MESA" ? "grid grid-cols-2 gap-2" : ""
+                  }
+                >
+                  {cart.deliveryType === "MESA" && (
+                    <>
+                      <input
+                        type="text"
+                        list="mesero-tables"
+                        value={cart.tableLabel}
+                        onChange={(e) => cart.setTableLabel(e.target.value)}
+                        placeholder="Mesa *"
+                        aria-label="Mesa"
+                        autoComplete="off"
+                        className={`h-11 w-full rounded-lg border bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                          needsTable
+                            ? "border-amber-400/70 animate-name-glow"
+                            : "border-slate-700 focus:border-primary"
+                        }`}
+                      />
+                      <datalist id="mesero-tables">
+                        {TABLE_OPTIONS.map((table) => (
+                          <option key={table} value={table} />
+                        ))}
+                      </datalist>
+                    </>
+                  )}
+                  <input
+                    type="text"
+                    value={cart.customerName}
+                    onChange={(e) => cart.setCustomerName(e.target.value)}
+                    placeholder="Cliente (opcional)"
+                    aria-label="Cliente"
+                    className="h-11 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:border-primary focus:outline-none"
+                  />
+                </div>
+              </>
             )}
 
             {error && (

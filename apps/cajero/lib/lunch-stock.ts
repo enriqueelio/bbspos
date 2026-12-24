@@ -7,12 +7,4 @@
 // mientras el ticket ya lleva 5 líneas, y el cajero lee que el contador no
 // funciona. El número que ve la caja es lo que todavía puede agregar, y eso baja
 // y sube con cada línea que toca.
-import type { LunchStockState } from "@bbspos/types";
-
-/** Unidades que esta caja todavía puede agregar al ticket. `null` cuando el
- *  plato no tiene cantidad programada, en cuyo caso no hay nada que contar. */
-export function addableUnits(state: LunchStockState | null): number | null {
-  if (!state) return null;
-  if (state.remaining == null) return null;
-  return state.remaining - state.heldByMe;
-}
+export { addableUnits } from "@bbspos/types";

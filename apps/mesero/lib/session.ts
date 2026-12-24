@@ -7,6 +7,10 @@ export async function getRequiredSession() {
   if (!session?.user) {
     throw new Error("No autorizado");
   }
+  const role = session.user.role;
+  if (!role || !hasOrderAccess(role)) {
+    throw new Error("No autorizado");
+  }
   return session;
 }
 

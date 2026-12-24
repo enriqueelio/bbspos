@@ -13,6 +13,7 @@ import { prisma } from "./index";
 import { zonedDateKey } from "./daily-report";
 import {
   HOLD_TTL_MIN,
+  isLunchCutoffPassed,
   lunchStockRows,
   requireTodayMenuItem,
   type DbClient,
@@ -42,6 +43,11 @@ export async function acquireLunchHold(
 ): Promise<LunchStockRow> {
   if (!cartId) {
     throw new Error("La caja no tiene sesión de ticket para apartar unidades.");
+  }
+  if (isLunchCutoffPassed()) {
+    throw new LunchCutoffError(
+      "El Menú del Día ya cerró por hoy (desde las 16:00).",
+    );
   }
   if (!Number.isInteger(quantity) || quantity < 1) {
     throw new Error("La cantidad a apartar debe ser al menos 1.");
@@ -179,6 +185,12 @@ export async function reconcileCartLunchHolds(
 ): Promise<{ released: number; lost: string[] }> {
   if (!cartId) return { released: 0, lost: [] };
 
+  // La jornada ya cerró: ningún apartado de hoy le pertenece a esta caja.
+  if (isLunchCutoffPassed()) {
+    const released = await releaseCartLunchHolds(cartId);
+    return { released, lost: [] };
+  }
+
   const wanted = new Map<string, number>();
   for (const line of lines) {
     wanted.set(line.menuItemId, (wanted.get(line.menuItemId) ?? 0) + line.quantity);
@@ -244,6 +256,14 @@ export class LunchCapacityError extends Error {
   }
 }
 
+/** Se intentó vender/preparar un almuerzo después del corte de las 16:00. */
+export class LunchCutoffError extends LunchCapacityError {
+  constructor(message = "El Menú del Día ya cerró por hoy (desde las 16:00).") {
+    super(message);
+    this.name = "LunchCutoffError";
+  }
+}
+
 /** Última barrera antes de guardar el pedido: confirma que el cupo sigue ahí.
  *
  *  `remaining` excluye los propios apartados, así que comparar contra la
@@ -262,6 +282,10 @@ export async function assertLunchCapacity(
   excludeOrderId?: string | null,
 ): Promise<void> {
   if (demand.length === 0) return;
+
+  if (date === zonedDateKey() && isLunchCutoffPassed()) {
+    throw new LunchCutoffError();
+  }
 
   const nameById = new Map(demand.map((d) => [d.menuItemId, d.name]));
   const byId = new Map<string, number>();

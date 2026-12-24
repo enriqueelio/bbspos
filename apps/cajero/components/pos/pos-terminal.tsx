@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  addableUnits,
   FlavorCategory,
   FlavorCategoryList,
   cartItemUnitTotal,
@@ -43,7 +44,6 @@ import { LunchStockBadge } from "./lunch-stock-badge";
 import { FOCUS_RING, POS_GRID } from "./pos-styles";
 import { getRequiredSauces, isMixtasItem } from "./pos-variant-selector";
 import { holdLunchUnits, syncLunchHolds } from "@/actions/lunch-stock";
-import { addableUnits } from "@/lib/lunch-stock";
 
 const CATEGORIES = FlavorCategoryList;
 
@@ -205,7 +205,6 @@ export function PosTerminal({
     MenuItemView["options"][number] | null
   >(null);
   const [variantSauces, setVariantSauces] = useState<string[]>([]);
-  const [isAfter16, setIsAfter16] = useState(false);
   const [alitaSauces, setAlitaSauces] = useState<string[]>([]);
   // Cantidad de la jornada corregida desde el propio POS: las server actions
   // devuelven el estado ya recalculado y se aplica sobre la tarjeta en el acto,
@@ -247,21 +246,13 @@ export function PosTerminal({
     setStockOverrides({});
   }, [catalog]);
 
-  // Regla horaria del Menú del Día: desde las 16:00 la disponibilidad de los
-  // almuerzos del día termina y la sección se oculta del catálogo visible.
+  // Regla horaria del Menú del Día: la calcula el servidor (America/La_Paz,
+  // corte 16:00) y la terminal solo consume el flag del catálogo.
   useEffect(() => {
-    const checkTime = () => {
-      const now = new Date();
-      const past16 = now.getHours() >= 16;
-      setIsAfter16(past16);
-      if (past16) {
-        setActivePane((pane) => (pane === "ALMUERZO" ? null : pane));
-      }
-    };
-    checkTime();
-    const id = setInterval(checkTime, 30_000);
-    return () => clearInterval(id);
-  }, [catalog]);
+    if (!catalog.lunchMenuOpen) {
+      setActivePane((pane) => (pane === "ALMUERZO" ? null : pane));
+    }
+  }, [catalog.lunchMenuOpen]);
 
   // El carrito del POS se persiste en localStorage (pos-cart-store): un refresh
   // accidental o una caída del cajero no pierde el ticket en curso. Solo lo
@@ -896,7 +887,7 @@ export function PosTerminal({
         <div className="flex-1 overflow-y-auto">
           {/* Almuerzos del día (acceso rápido): tarjetas doradas con el mismo bloque
             uniforme que la grilla de la carta para una retícula simétrica */}
-          {!isAfter16 && catalog.menuItems.length > 0 && (
+          {catalog.lunchMenuOpen && catalog.menuItems.length > 0 && (
             <div className={`${menuDayGridClass} px-4 pt-3`}>
               {menuDayItems.map((menuItem) => {
                 const block = lunchBlock(menuItem);

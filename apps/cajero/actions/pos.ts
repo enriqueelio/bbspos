@@ -9,6 +9,7 @@ import {
   lunchStockByItem,
   todayKey,
   zonedDateKey,
+  isLunchCutoffPassed,
   touchCartLunchHolds,
   assertLunchCapacity,
   consumeCartLunchHolds,
@@ -160,6 +161,7 @@ export async function getPosCatalog(
         color: c.color,
         imageUrl: c.imageUrl,
       })),
+    lunchMenuOpen: !isLunchCutoffPassed(),
   };
 }
 

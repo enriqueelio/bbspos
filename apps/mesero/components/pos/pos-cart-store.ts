@@ -11,6 +11,10 @@ import {
   type FlavorCategory as FlavorCategoryType,
   type Size,
 } from "@bbspos/types";
+import {
+  CART_ID_STORAGE_KEY,
+  mirrorCartIdCookie,
+} from "@/lib/cart-id";
 
 export type PosDeliveryType = "MESA" | "LLEVAR";
 
@@ -38,7 +42,7 @@ export interface PosCartSnapshot {
   items: CartItem[];
   customerName: string;
   tableLabel: string;
-  deliveryType: PosDeliveryType | "";
+  deliveryType: PosDeliveryType;
   recovered: boolean;
 }
 
@@ -46,7 +50,7 @@ interface StoredCartFields {
   items: CartItem[];
   customerName: string;
   tableLabel: string;
-  deliveryType: PosDeliveryType | "";
+  deliveryType: PosDeliveryType;
 }
 
 interface InternalSnapshot extends PosCartSnapshot {
@@ -64,7 +68,7 @@ const EMPTY_FIELDS: StoredCartFields = {
   items: [],
   customerName: "",
   tableLabel: "",
-  deliveryType: "",
+  deliveryType: "MESA",
 };
 const EMPTY_SNAPSHOT: InternalSnapshot = {
   ownerId: null,
@@ -78,6 +82,52 @@ const listeners = new Set<() => void>();
 let activeOwnerId: string | null = null;
 let hydratedOwnerId: string | null = null;
 let snapshot: InternalSnapshot = EMPTY_SNAPSHOT;
+
+/** Identidad de esta caja para el apartado de cupo de los almuerzos. Vive
+ *  fuera del snapshot del carrito: vaciar el ticket no cambia la caja. */
+function newCartId() {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `cart-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+let memoryCartId = "";
+
+function loadCartId(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const saved = window.localStorage.getItem(CART_ID_STORAGE_KEY);
+    if (saved) {
+      mirrorCartIdCookie(saved);
+      return saved;
+    }
+    const fresh = newCartId();
+    window.localStorage.setItem(CART_ID_STORAGE_KEY, fresh);
+    mirrorCartIdCookie(fresh);
+    return fresh;
+  } catch {
+    if (!memoryCartId) {
+      memoryCartId = newCartId();
+      mirrorCartIdCookie(memoryCartId);
+    }
+    return memoryCartId;
+  }
+}
+
+const cartId = loadCartId();
+
+/** El carrito vivo leído del módulo, para efectos que corren antes de que
+ *  `usePosCart` termine de hidratar. */
+export function getPosState(): PosCartSnapshot {
+  return {
+    items: snapshot.items,
+    customerName: snapshot.customerName,
+    tableLabel: snapshot.tableLabel,
+    deliveryType: snapshot.deliveryType,
+    recovered: snapshot.recovered,
+  };
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -225,7 +275,6 @@ function normalizeMenuItem(raw: Record<string, unknown>): CartItem | null {
     !menuItemId ||
     !name ||
     !category ||
-    category === "ALMUERZO" ||
     unitPrice === null ||
     quantity === null ||
     optionId === undefined ||
@@ -297,7 +346,7 @@ function parseStoredFields(
     customerName:
       typeof data.customerName === "string" ? data.customerName : "",
     tableLabel: typeof data.tableLabel === "string" ? data.tableLabel : "",
-    deliveryType: data.deliveryType === "MESA" ? "MESA" : "",
+    deliveryType: data.deliveryType === "LLEVAR" ? "LLEVAR" : "MESA",
   };
 }
 
@@ -340,7 +389,7 @@ function writeStoredState(ownerId: string, fields: StoredCartFields): boolean {
     fields.items.length > 0 ||
     fields.customerName.length > 0 ||
     fields.tableLabel.length > 0 ||
-    fields.deliveryType.length > 0;
+    fields.deliveryType !== "MESA";
 
   try {
     if (!hasData) {
@@ -502,6 +551,11 @@ function setPosTableLabel(label: string) {
   setSnapshot({ ...snapshot, tableLabel: label });
 }
 
+function setPosDeliveryType(type: PosDeliveryType) {
+  if (!activeOwnerId) return;
+  setSnapshot({ ...snapshot, deliveryType: type });
+}
+
 function dismissRecovered() {
   if (!snapshot.recovered) return;
   setSnapshot({ ...snapshot, recovered: false }, false);
@@ -547,6 +601,7 @@ export function usePosCart(ownerId: string) {
     tableLabel: state.tableLabel,
     deliveryType: state.deliveryType,
     recovered: state.recovered,
+    cartId,
     dismissRecovered,
     addItem: addPosItem,
     addMenuItem: addPosMenuItem,
@@ -554,6 +609,7 @@ export function usePosCart(ownerId: string) {
     removeItem: removePosItem,
     setCustomerName: setPosCustomerName,
     setTableLabel: setPosTableLabel,
+    setDeliveryType: setPosDeliveryType,
     clear: clearPosCart,
   };
 }

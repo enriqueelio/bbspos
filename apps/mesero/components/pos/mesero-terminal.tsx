@@ -1,8 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { OrderStatus, type Catalog, type Order } from "@bbspos/types";
 import { getOpenOrders } from "@/actions/pos";
+import { syncLunchHolds } from "@/actions/lunch-stock";
 import { usePosCart } from "./pos-cart-store";
 import { PosTerminal } from "./pos-terminal";
 import { OpenOrdersView } from "./open-orders-view";
@@ -18,6 +20,7 @@ export function MeseroTerminal({
   initialOrders: Order[];
   userId: string;
 }) {
+  const router = useRouter();
   const [tab, setTab] = useState<Tab>("nuevo");
   const [orders, setOrders] = useState(initialOrders);
   const [roundTarget, setRoundTarget] = useState<Order | null>(null);
@@ -50,20 +53,20 @@ export function MeseroTerminal({
 
   useEffect(() => {
     void loadOrders();
-    const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void loadOrders();
-    }, 15_000);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") void loadOrders();
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      void loadOrders();
+      router.refresh();
     };
-    document.addEventListener("visibilitychange", onVisibility);
+    const timer = setInterval(refresh, 15_000);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [loadOrders]);
+  }, [loadOrders, router]);
 
-  function handleStartRound(order: Order) {
+  async function handleStartRound(order: Order) {
     if (roundTarget?.id === order.id) {
       setTab("nuevo");
       return;
@@ -76,17 +79,27 @@ export function MeseroTerminal({
     ) {
       return;
     }
+    try {
+      await syncLunchHolds(cart.cartId, []);
+    } catch {
+      // El TTL libera lo que quede si falla la red.
+    }
     cart.clear();
     setRoundTarget(order);
     setTab("nuevo");
   }
 
-  function handleCancelRound() {
+  async function handleCancelRound() {
     if (
       cart.items.length > 0 &&
       !window.confirm("¿Descartar los productos agregados a la ronda?")
     ) {
       return;
+    }
+    try {
+      await syncLunchHolds(cart.cartId, []);
+    } catch {
+      // El TTL libera lo que quede si falla la red.
     }
     cart.clear();
     setRoundTarget(null);

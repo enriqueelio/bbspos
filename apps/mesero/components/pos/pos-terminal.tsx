@@ -978,6 +978,58 @@ export function PosTerminal({
       )}
 
       {/* ===== Barra fija de categorías ===== */}
+      {catalog.lunchMenuOpen && menuDayItems.length > 0 && (
+        <div
+          role="group"
+          aria-label="Menú del Día"
+          className="scroll-x flex min-w-0 shrink-0 flex-nowrap gap-2 border-b border-slate-800 bg-slate-900/95 px-3 py-2"
+        >
+          {menuDayItems.map((menuItem) => {
+            const stock = lunchStockOf(menuItem);
+            const block = lunchBlock(menuItem);
+            const blocked = block !== null;
+            return (
+              <button
+                key={menuItem.id}
+                type="button"
+                disabled={blocked}
+                title={
+                  block === "sin-cantidad"
+                    ? `${menuItem.name} — no disponible: sin cantidad programada para hoy.`
+                    : block === "agotado"
+                      ? `${menuItem.name} — agotado.`
+                      : block === "todo-apartado"
+                        ? `${menuItem.name} — lo que queda ya está en tu ticket.`
+                        : `Agregar ${menuItem.name}`
+                }
+                onClick={() => void tapMenuDayItem(menuItem)}
+                className={`flex h-11 shrink-0 items-center gap-2 rounded-xl border px-3 text-sm font-bold transition-colors ${
+                  blocked
+                    ? "cursor-not-allowed border-slate-700 bg-slate-800/40 text-slate-400 opacity-60"
+                    : "border-amber-500/50 bg-amber-500/10 text-amber-100 active:scale-95 hover:border-amber-400 hover:bg-amber-500/20"
+                }`}
+              >
+                <span className="whitespace-nowrap">{menuItem.name}</span>
+                {blocked ? (
+                  <span className="text-[10px] font-black uppercase tracking-wide text-slate-400">
+                    {block === "sin-cantidad"
+                      ? "No disponible"
+                      : block === "todo-apartado"
+                        ? "En tu ticket"
+                        : "Agotado"}
+                  </span>
+                ) : (
+                  <span className="whitespace-nowrap font-mono text-sm font-bold text-amber-300">
+                    {formatPrice(menuItem.price)}
+                  </span>
+                )}
+                <LunchStockBadgeView state={stock ?? NO_STOCK} />
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {categoryPanes.length > 0 && (
         <div
           ref={categoryBarRef}
@@ -1020,84 +1072,11 @@ export function PosTerminal({
         className="scroll-touch min-h-0 flex-1 overflow-y-auto p-3 lg:p-6"
       >
         <div className="mx-auto flex max-w-4xl flex-col gap-4">
-          {/* Menú del Día: stock visible y apartado, sin ajuste de cupos. */}
-          {catalog.lunchMenuOpen && menuDayItems.length > 0 && (
-            <section className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-lg font-black text-white">
-                  Menú del Día
-                </h2>
-                <span className="text-[11px] font-semibold text-slate-400">
-                  Las unidades se apartan al agregarlas
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 md:grid-cols-3 lg:grid-cols-4">
-                {menuDayItems.map((menuItem) => {
-                  const stock = lunchStockOf(menuItem);
-                  const block = lunchBlock(menuItem);
-                  const blocked = block !== null;
-                  return (
-                    <div key={menuItem.id} className="relative">
-                      <button
-                        type="button"
-                        disabled={blocked}
-                        title={
-                          block === "sin-cantidad"
-                            ? `${menuItem.name} — no disponible: sin cantidad programada para hoy.`
-                            : block === "agotado"
-                              ? `${menuItem.name} — agotado.`
-                              : block === "todo-apartado"
-                                ? `${menuItem.name} — lo que queda ya está en tu ticket.`
-                                : `Agregar ${menuItem.name}`
-                        }
-                        onClick={() => void tapMenuDayItem(menuItem)}
-                        className={`flex min-h-[80px] w-full flex-col justify-between rounded-xl border-2 p-2.5 text-left transition-transform ${
-                          blocked
-                            ? "cursor-not-allowed border-slate-700 bg-slate-800/40 opacity-60"
-                            : "border-amber-500/50 bg-amber-500/10 active:scale-95 hover:border-amber-400 hover:bg-amber-500/20"
-                        }`}
-                      >
-                        <span
-                          className={`line-clamp-2 pr-7 text-xs font-semibold leading-tight ${
-                            blocked ? "text-slate-400" : "text-amber-100"
-                          }`}
-                        >
-                          {menuItem.name}
-                        </span>
-                        <span className="flex items-end justify-between gap-1">
-                          {blocked && (
-                            <span className="text-[9px] font-bold uppercase tracking-wide text-slate-400">
-                              {block === "sin-cantidad"
-                                ? "No disponible"
-                                : block === "todo-apartado"
-                                  ? "En tu ticket"
-                                  : "Agotado"}
-                            </span>
-                          )}
-                          <span
-                            className={`self-end font-mono text-sm font-bold ${
-                              blocked ? "text-slate-400" : "text-amber-300"
-                            }`}
-                          >
-                            {formatPrice(menuItem.price)}
-                          </span>
-                        </span>
-                      </button>
-                      <div className="pointer-events-none absolute right-1.5 top-1.5">
-                        <LunchStockBadgeView state={stock ?? NO_STOCK} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
           {activePane === null && (
             <section className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/70 px-4 py-5 text-center">
               <h2 className="text-lg font-black text-white">Toma el pedido</h2>
               <p className="mt-1 text-sm text-slate-400">
-                Elige una categoría arriba para ver los productos.
+                Elige un almuerzo o una categoría arriba para agregar productos.
               </p>
               {categoryPanes.length === 0 && (
                 <p className="mt-2 text-sm text-amber-300">

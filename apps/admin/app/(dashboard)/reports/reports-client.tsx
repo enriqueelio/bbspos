@@ -1013,13 +1013,13 @@ function SalesRangeView({ data }: { data: SalesRangeData }) {
         />
       </div>
       {summary.comparisonPrevPeriod && (
-        <p className="text-sm text-muted-foreground">
+        <div className="text-sm text-muted-foreground">
           Variación contra el periodo anterior:{" "}
           <Badge variant="secondary">
             {pct(summary.comparisonPrevPeriod.revenueDeltaPct)}
           </Badge>{" "}
           en ingresos.
-        </p>
+        </div>
       )}
       <DataTable
         columns={[

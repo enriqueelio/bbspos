@@ -739,6 +739,62 @@ export function formatPrice(bs: number): string {
   return `${bs} Bs`;
 }
 
+/** Convierte bolivianos a centavos enteros (redondeo a 2 decimales). */
+export function toCents(bs: number): number {
+  if (!Number.isFinite(bs)) return 0;
+  return Math.round((bs + Math.sign(bs) * Number.EPSILON) * 100);
+}
+
+/** Convierte centavos enteros a bolivianos. */
+export function fromCents(cents: number): number {
+  return cents / 100;
+}
+
+/** Formato monetario único del cierre de caja: "Bs 1.234,50". */
+export function formatBs(bs: number): string {
+  const cents = toCents(bs);
+  const sign = cents < 0 ? "-" : "";
+  const abs = Math.abs(cents);
+  const whole = String(Math.floor(abs / 100)).replace(
+    /\B(?=(\d{3})+(?!\d))/g,
+    ".",
+  );
+  const decimals = String(abs % 100).padStart(2, "0");
+  return `${sign}Bs ${whole},${decimals}`;
+}
+
+export type CashDiffKind = "FALTANTE" | "SOBRANTE" | "SIN_DIFERENCIA";
+
+export interface CashDifference {
+  kind: CashDiffKind;
+  cents: number;
+  amount: number;
+}
+
+/** Diferencia redondeada a centavos: contado - esperado. */
+export function cashDifference(
+  countedCash: number,
+  expectedCash: number,
+): CashDifference {
+  const cents = toCents(countedCash) - toCents(expectedCash);
+  return {
+    kind: cents < 0 ? "FALTANTE" : cents > 0 ? "SOBRANTE" : "SIN_DIFERENCIA",
+    cents,
+    amount: fromCents(cents),
+  };
+}
+
+export function formatCashDifference(diffBs: number): string {
+  const diff = cashDifference(diffBs, 0);
+  if (diff.kind === "FALTANTE") {
+    return `Faltante: ${formatBs(Math.abs(diff.amount))}`;
+  }
+  if (diff.kind === "SOBRANTE") {
+    return `Sobrante: ${formatBs(diff.amount)}`;
+  }
+  return "Sin diferencia";
+}
+
 export type Granularity = "day" | "week" | "month";
 export type ReportFormat = "json" | "csv";
 export type TopProductsGroupBy =
@@ -978,6 +1034,17 @@ export const BUSINESS_TIME_ZONE = "America/La_Paz";
 export const MANUAL_REPORT_CUTOFF = "23:10";
 export const MANUAL_REPORT_CUTOFF_MINUTES = 23 * 60 + 10;
 
+/** Hora local HH:mm en la zona del negocio, sin alterar el timestamp UTC. */
+export function formatLocalTime(date: string | Date): string {
+  const value = typeof date === "string" ? new Date(date) : date;
+  return value.toLocaleTimeString("es-BO", {
+    timeZone: BUSINESS_TIME_ZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
 /** Minutos transcurridos del día en la zona horaria indicada (seguro para cliente). */
 export function zonedClockMinutes(
   date: Date,
@@ -1007,6 +1074,72 @@ export interface CashDenominationCount {
   count: number;
 }
 
+/** Pedido con pago confirmado usado para atribuir ventas del cierre. */
+export interface CashOrderPaymentInput {
+  total: number;
+  paymentMethod: string | null;
+  paymentMethod2: string | null;
+  paymentAmount2: number | null;
+}
+
+export interface CashSalesByMethod {
+  paidOrders: number;
+  splitOrders: number;
+  systemCash: number;
+  systemQr: number;
+  systemCard: number;
+}
+
+/** Atribuye los pedidos cobrados a cada medio usando centavos enteros. */
+export function calculateCashSalesByMethod(
+  orders: CashOrderPaymentInput[],
+): CashSalesByMethod {
+  const acc = { EFECTIVO: 0, QR: 0, TARJETA: 0 };
+  let paidOrders = 0;
+  let splitOrders = 0;
+  const add = (method: string, cents: number) => {
+    if (method in acc) {
+      acc[method as keyof typeof acc] += cents;
+    }
+  };
+
+  for (const order of orders) {
+    if (!order.paymentMethod) continue;
+    paidOrders += 1;
+    const totalCents = toCents(order.total);
+    if (order.paymentMethod2 && order.paymentAmount2 != null) {
+      splitOrders += 1;
+      const secondCents = toCents(order.paymentAmount2);
+      add(order.paymentMethod, totalCents - secondCents);
+      add(order.paymentMethod2, secondCents);
+    } else {
+      add(order.paymentMethod, totalCents);
+    }
+  }
+
+  return {
+    paidOrders,
+    splitOrders,
+    systemCash: fromCents(acc.EFECTIVO),
+    systemQr: fromCents(acc.QR),
+    systemCard: fromCents(acc.TARJETA),
+  };
+}
+
+export function calculateExpectedCash(parts: {
+  systemCash: number;
+  rechargeCash: number;
+  cashIncome: number;
+  cashExpense: number;
+}): number {
+  return fromCents(
+    toCents(parts.systemCash) +
+      toCents(parts.rechargeCash) +
+      toCents(parts.cashIncome) -
+      toCents(parts.cashExpense),
+  );
+}
+
 /** Movimiento manual o automático de efectivo de la gaveta. */
 export const CashMovementType = {
   INGRESO: "INGRESO",
@@ -1019,6 +1152,7 @@ export type CashMovementType =
 export const CashMovementSource = {
   MANUAL: "MANUAL",
   AUTO_CLOSE: "AUTO_CLOSE",
+  AUTO_CLOSE_REVERSAL: "AUTO_CLOSE_REVERSAL",
 } as const;
 
 export type CashMovementSource =
@@ -1035,13 +1169,17 @@ export interface CashMovementRecord {
   userName: string;
   cashCloseId: string | null;
   voidedAt: string | null;
+  voidedByName: string | null;
+  /** Movimiento original cuando este registro es una reversión automática. */
+  reversalOfId: string | null;
 }
 
 /** Contraste del día según el sistema (para la vista de Cierre de Caja).
  *  Los pagos divididos ya quedaron prorrateados entre sus métodos. */
 export interface CashCloseStats {
   date: string;
-  deliveredOrders: number;
+  /** Pedidos cobrados por este usuario en la fecha de cobro (no anulados). */
+  paidOrders: number;
   /** Ventas del día cobradas en efectivo (incluye la parte efectivo de divididos). */
   systemCash: number;
   /** Ventas del día cobradas por QR (incluye la parte QR de divididos). */
@@ -1053,9 +1191,9 @@ export interface CashCloseStats {
   rechargeCash: number;
   /** Recargas / pagos de deuda de pensionados por QR (ingreso real de caja). */
   rechargeQr: number;
-  /** Ingresos manuales de caja (fondo, ventas fuera del POS, etc.). */
+  /** Ingresos de caja (fondo, ventas fuera del POS, excedentes automáticos). */
   cashIncome: number;
-  /** Egresos manuales de caja (compras, retiros, etc.). */
+  /** Egresos de caja (compras, retiros, reversiones automáticas). */
   cashExpense: number;
   /** Efectivo esperado en gaveta = systemCash + rechargeCash + cashIncome - cashExpense. */
   expectedCash: number;
@@ -1081,6 +1219,8 @@ export interface CashCloseRecord {
   cashExpense: number;
   /** Excedente detectado y registrado automáticamente al confirmar. */
   autoSurplus: number;
+  /** Excedente automático ya revertido por una reapertura. */
+  reversedAutoSurplus: number;
   /** Efectivo esperado ya ajustado por autoSurplus. */
   expectedCash: number;
   diffCash: number;
@@ -1091,6 +1231,25 @@ export interface CashCloseRecord {
   reopenReason: string | null;
   movements: CashMovementRecord[];
 }
+
+/** Códigos de error de negocio del módulo de cierre de caja. */
+export type CashCloseErrorCode =
+  | "UNAUTHORIZED"
+  | "VALIDATION"
+  | "NOT_FOUND"
+  | "ALREADY_CLOSED"
+  | "ALREADY_REOPENED"
+  | "ALREADY_VOIDED"
+  | "WRONG_OWNER"
+  | "WRONG_DAY"
+  | "NOT_LATEST"
+  | "PRINTER_NOT_CONFIGURED"
+  | "PRINT_FAILED"
+  | "INTERNAL";
+
+export type CashCloseActionResult<T = null> =
+  | { ok: true; message: string; data: T }
+  | { ok: false; code: CashCloseErrorCode; error: string };
 
 /** Reconstruye el desglose de denominaciones guardado como JSON ["200",2,...]. */
 export function parseDenominations(json: string): CashDenominationCount[] {

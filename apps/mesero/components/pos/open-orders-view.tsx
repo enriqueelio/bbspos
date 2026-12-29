@@ -35,7 +35,13 @@ function itemLabel(item: Order["items"][number]) {
 }
 
 function statusLabel(order: Order) {
+  if (order.paidAt && (order.deliveredAt || order.status === OrderStatus.ENTREGADO)) {
+    return "Cobrado y entregado";
+  }
   if (order.paidAt) return "Cobrado · Por entregar";
+  if (order.deliveredAt || order.status === OrderStatus.ENTREGADO) {
+    return "Entregado · Pendiente de cobro";
+  }
   if (order.status === OrderStatus.ACEPTADO) return "En preparación";
   if (order.status === OrderStatus.RECIBIDO) return "En caja";
   return order.status;
@@ -188,8 +194,11 @@ export function OpenOrdersView({
               {filtered.map((order) => {
                 const busy = busyId === order.id;
                 const canRound =
-                  order.status === OrderStatus.ACEPTADO && !order.paidAt;
-                const canDeliver = order.status === OrderStatus.ACEPTADO;
+                  order.status === OrderStatus.ACEPTADO &&
+                  !order.paidAt &&
+                  !order.deliveredAt;
+                const canDeliver =
+                  order.status === OrderStatus.ACEPTADO && !order.deliveredAt;
                 const table = order.tableLabel?.trim();
                 return (
                   <div

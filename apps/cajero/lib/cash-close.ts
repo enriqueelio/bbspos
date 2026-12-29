@@ -1,14 +1,17 @@
-import { prisma, type Prisma } from "@bbspos/db";
+import { prisma, dayBounds, type Prisma } from "@bbspos/db";
 import {
   OrderStatus,
+  calculateCashSalesByMethod,
+  calculateExpectedCash,
+  fromCents,
   parseDenominations,
+  toCents,
   type CashCloseRecord,
   type CashCloseStats,
   type CashMovementRecord,
   type CashMovementSource,
   type CashMovementType,
 } from "@bbspos/types";
-import { dayBounds } from "@/lib/day";
 
 type CashCloseDb = Pick<
   Prisma.TransactionClient,
@@ -25,7 +28,9 @@ function toMovementRecord(row: {
   amount: number;
   cashCloseId: string | null;
   voidedAt: Date | null;
+  reversalOfId: string | null;
   user: { name: string } | null;
+  voidedBy: { name: string } | null;
 }): CashMovementRecord {
   return {
     id: row.id,
@@ -38,17 +43,20 @@ function toMovementRecord(row: {
     userName: row.user?.name ?? "—",
     cashCloseId: row.cashCloseId,
     voidedAt: row.voidedAt?.toISOString() ?? null,
+    voidedByName: row.voidedBy?.name ?? null,
+    reversalOfId: row.reversalOfId,
   };
 }
 
-/** Contraste del día del cajero: solo se consideran los pedidos ENTREGADOS
- *  cobrados por ese usuario (`Order.paidById`), de modo que cada cierre cubre
- *  exclusivamente lo que cobró, aunque el pedido lo haya tomado un mesero. Un
+/** Contraste del día del cajero: se consideran los pedidos cobrados por ese
+ *  usuario (`Order.paidById`) según la fecha efectiva del cobro (`paidAt`),
+ *  aunque todavía no se hayan entregado. Se excluyen los pedidos anulados. Un
  *  pago dividido queda prorrateado entre sus dos métodos (el primero recibe
  *  total − amount2, el segundo amount2).
- *  Los movimientos manuales del mismo cajero y su excedente también ajustan la
- *  gaveta. Las recargas de pensionados se registran desde el admin y no tienen
- *  dueño en caja, así que no entran en el cierre de un cajero. */
+ *  Los movimientos de caja del mismo cajero (incluido su excedente y las
+ *  reversiones de reapertura) también ajustan la gaveta. Las recargas de
+ *  pensionados se registran desde el admin y no tienen dueño en caja, así que
+ *  no entran en el cierre de un cajero (política pendiente). */
 export async function getCashCloseStats(
   dateKey: string,
   userId: string,
@@ -56,12 +64,13 @@ export async function getCashCloseStats(
 ): Promise<CashCloseStats> {
   const bounds = dayBounds(dateKey);
 
-  const [delivered, ledger, movements] = await Promise.all([
+  const [paidOrders, ledger, movements] = await Promise.all([
     db.order.findMany({
       where: {
-        status: OrderStatus.ENTREGADO,
-        deliveredAt: { gte: bounds.gte, lt: bounds.lt },
+        status: { not: OrderStatus.ANULADO },
+        paidAt: { gte: bounds.gte, lt: bounds.lt },
         paidById: userId,
+        paymentMethod: { not: null },
       },
       select: {
         total: true,
@@ -71,14 +80,15 @@ export async function getCashCloseStats(
       },
     }),
     // Consumos de pensionados del propio cajero: se cobran contra la cuenta y
-    // NO entran a la caja; solo se informan en el cierre.
+    // NO entran a la caja; solo se informan en el cierre. Se atribuyen por la
+    // fecha de cobro del pedido, igual que las ventas en efectivo/QR/tarjeta.
     db.customerLedger.findMany({
       where: {
         type: "CONSUMO",
         order: {
           paidById: userId,
-          status: OrderStatus.ENTREGADO,
-          deliveredAt: { gte: bounds.gte, lt: bounds.lt },
+          status: { not: OrderStatus.ANULADO },
+          paidAt: { gte: bounds.gte, lt: bounds.lt },
         },
       },
       select: { amount: true },
@@ -89,54 +99,47 @@ export async function getCashCloseStats(
     }),
   ]);
 
-  // Acumuladores por método de pago (pagos divididos ya prorrateados).
-  const acc = { EFECTIVO: 0, QR: 0, TARJETA: 0, PENSION: 0 };
-  let splitOrders = 0;
-  const add = (method: string, amount: number) => {
-    if (!(method in acc)) return;
-    acc[method as keyof typeof acc] += amount;
-  };
-
-  for (const order of delivered) {
-    if (!order.paymentMethod) continue;
-    if (order.paymentMethod2 && order.paymentAmount2 != null) {
-      splitOrders += 1;
-      add(order.paymentMethod, order.total - order.paymentAmount2);
-      add(order.paymentMethod2, order.paymentAmount2);
-    } else {
-      add(order.paymentMethod, order.total);
-    }
-  }
+  const sales = calculateCashSalesByMethod(paidOrders);
 
   // Consumos cobrados contra la cuenta: NO entran a la caja.
-  const pensionSales = ledger.reduce((sum, l) => sum + l.amount, 0);
+  const pensionSales = fromCents(
+    ledger.reduce((sum, l) => sum + toCents(l.amount), 0),
+  );
 
   // Las recargas/pagos de deuda se registran desde el admin y no pertenecen a
-  // ningún cajero; quedan fuera del cierre individual.
+  // ningún cajero; quedan fuera del cierre individual (M-04 pendiente).
   const rechargeCash = 0;
   const rechargeQr = 0;
 
-  const cashIncome = movements
-    .filter((m) => m.type === "INGRESO")
-    .reduce((sum, m) => sum + m.amount, 0);
-  const cashExpense = movements
-    .filter((m) => m.type === "EGRESO")
-    .reduce((sum, m) => sum + m.amount, 0);
+  const cashIncome = fromCents(
+    movements
+      .filter((m) => m.type === "INGRESO")
+      .reduce((sum, m) => sum + toCents(m.amount), 0),
+  );
+  const cashExpense = fromCents(
+    movements
+      .filter((m) => m.type === "EGRESO")
+      .reduce((sum, m) => sum + toCents(m.amount), 0),
+  );
 
   return {
     date: dateKey,
-    deliveredOrders: delivered.length,
-    systemCash: acc.EFECTIVO,
-    systemQr: acc.QR,
-    systemCard: acc.TARJETA,
+    paidOrders: sales.paidOrders,
+    systemCash: sales.systemCash,
+    systemQr: sales.systemQr,
+    systemCard: sales.systemCard,
     pensionSales,
     rechargeCash,
     rechargeQr,
     cashIncome,
     cashExpense,
-    expectedCash:
-      acc.EFECTIVO + rechargeCash + cashIncome - cashExpense,
-    splitOrders,
+    expectedCash: calculateExpectedCash({
+      systemCash: sales.systemCash,
+      rechargeCash,
+      cashIncome,
+      cashExpense,
+    }),
+    splitOrders: sales.splitOrders,
   };
 }
 
@@ -165,7 +168,27 @@ export async function getCashMovements(
   const rows = await prisma.cashMovement.findMany({
     where: { date: dateKey, voidedAt: null, userId },
     orderBy: { createdAt: "desc" },
-    include: { user: { select: { name: true } } },
+    include: {
+      user: { select: { name: true } },
+      voidedBy: { select: { name: true } },
+    },
+  });
+  return rows.map(toMovementRecord);
+}
+
+/** Movimientos anulados del día del cajero, para auditoría (excluidos de los
+ *  cálculos). Más recientes primero según la fecha de anulación. */
+export async function getVoidedCashMovements(
+  dateKey: string,
+  userId: string,
+): Promise<CashMovementRecord[]> {
+  const rows = await prisma.cashMovement.findMany({
+    where: { date: dateKey, voidedAt: { not: null }, userId },
+    orderBy: { voidedAt: "desc" },
+    include: {
+      user: { select: { name: true } },
+      voidedBy: { select: { name: true } },
+    },
   });
   return rows.map(toMovementRecord);
 }
@@ -181,6 +204,30 @@ export async function getCashCloses(
     orderBy: { closedAt: "desc" },
     include: { user: { select: { name: true } } },
   });
+
+  const ids = rows.map((row) => row.id);
+  const reversals = ids.length
+    ? await prisma.cashMovement.findMany({
+        where: {
+          source: "AUTO_CLOSE_REVERSAL",
+          voidedAt: null,
+          reversalOf: { is: { cashCloseId: { in: ids } } },
+        },
+        select: {
+          amount: true,
+          reversalOf: { select: { cashCloseId: true } },
+        },
+      })
+    : [];
+  const reversedByClose = new Map<string, number>();
+  for (const reversal of reversals) {
+    const closeId = reversal.reversalOf?.cashCloseId;
+    if (!closeId) continue;
+    reversedByClose.set(
+      closeId,
+      (reversedByClose.get(closeId) ?? 0) + toCents(reversal.amount),
+    );
+  }
 
   return rows.map((row) => ({
     id: row.id,
@@ -198,6 +245,7 @@ export async function getCashCloses(
     cashIncome: row.cashIncome,
     cashExpense: row.cashExpense,
     autoSurplus: row.autoSurplus,
+    reversedAutoSurplus: fromCents(reversedByClose.get(row.id) ?? 0),
     expectedCash: row.systemCash,
     diffCash: row.diffCash,
     notes: row.notes,

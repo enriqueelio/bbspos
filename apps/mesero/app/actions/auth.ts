@@ -4,13 +4,12 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@bbspos/db";
 import { compare } from "bcryptjs";
-import { hasOrderAccess } from "@/lib/session";
+import { getActiveOrderUser } from "@/lib/session";
 
-/** Valida que la sesión tenga un rol con acceso a la app del mesero. */
+/** Valida que la sesión siga activa y tenga un rol con acceso a la app del mesero. */
 export async function ensureOrderAccess(): Promise<boolean> {
   const session = await getServerSession(authOptions);
-  if (!session?.user?.role) return false;
-  return hasOrderAccess(session.user.role);
+  return Boolean(await getActiveOrderUser(session?.user?.id));
 }
 
 /** Detecta si una cuenta existe y está desactivada (para diferenciar mensajes). */

@@ -1,10 +1,14 @@
 import { spawn } from "child_process";
 import {
+  getComandaStationMap,
   getPrinterSettings,
+  groupComandaItemsByStation,
+  hasSharedComandaStations,
   printVirtualPng,
   type PrintJobMeta,
   type PrinterSettings,
 } from "@bbspos/db";
+import { BUSINESS_TIME_ZONE, KitchenStation } from "@bbspos/types";
 
 export type { PrintJobMeta, PrinterSettings };
 
@@ -193,16 +197,39 @@ function toAscii(text: string): string {
     .replace(/Ü/g, "U");
 }
 
-interface ComandaItem {
+export interface ComandaItem {
   sizeName: string | null;
   flavorName: string | null;
   bobaTypeName: string | null;
   menuItemName: string | null;
+  menuItemCategory?: string | null;
   menuItemOptionName: string | null;
   menuItemDetail: string | null;
   unitPrice: number;
   quantity: number;
   toppings: { toppingName: string; unitPrice: number }[];
+}
+
+export interface ComandaSourceItem extends Omit<ComandaItem, "toppings"> {
+  toppings: { toppingName: string; unitPrice: number }[];
+}
+
+export function toComandaItems(items: ComandaSourceItem[]): ComandaItem[] {
+  return items.map((item) => ({
+    sizeName: item.sizeName,
+    flavorName: item.flavorName,
+    bobaTypeName: item.bobaTypeName,
+    menuItemName: item.menuItemName,
+    menuItemCategory: item.menuItemCategory ?? null,
+    menuItemOptionName: item.menuItemOptionName,
+    menuItemDetail: item.menuItemDetail,
+    unitPrice: item.unitPrice,
+    quantity: item.quantity,
+    toppings: item.toppings.map((topping) => ({
+      toppingName: topping.toppingName,
+      unitPrice: topping.unitPrice,
+    })),
+  }));
 }
 
 type ComandaDeliveryType = "MESA" | "LLEVAR" | "DELIVERY";
@@ -299,14 +326,34 @@ function money(n: number): string {
   return `Bs ${n}`;
 }
 
-export function formatComanda(order: ComandaOrder): string {
+function formatLocalTime(date: Date): string {
+  const parts = new Intl.DateTimeFormat("es-BO", {
+    timeZone: BUSINESS_TIME_ZONE,
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(date));
+  const hour = parts.find((part) => part.type === "hour")?.value ?? "00";
+  const minute = parts.find((part) => part.type === "minute")?.value ?? "00";
+  return `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
+}
+
+export function formatComanda(
+  order: ComandaOrder,
+  station?: KitchenStation,
+  sharedStations = false,
+): string {
   const lines: string[] = [];
 
+  const baseTitle = order.isRound ? "COMANDA RONDA" : "COMANDA";
+  const numberLabel = String(order.daySeq ?? order.seq ?? 0).padStart(3, "0");
   lines.push(repeat("=", WIDTH));
   lines.push(centered("BIBOSI"));
   lines.push(
     centered(
-      `COMANDA${order.isRound ? " RONDA" : ""} #${String(order.daySeq ?? order.seq ?? 0).padStart(3, "0")}`,
+      station
+        ? `${baseTitle} ${station} #${numberLabel}`
+        : `${baseTitle} #${numberLabel}`,
     ),
   );
   lines.push(repeat("=", WIDTH));
@@ -323,6 +370,7 @@ export function formatComanda(order: ComandaOrder): string {
       new Date(order.createdAt).toLocaleString("es-BO", {
         dateStyle: "short",
         timeStyle: "short",
+        timeZone: BUSINESS_TIME_ZONE,
       }),
     ),
   );
@@ -331,11 +379,7 @@ export function formatComanda(order: ComandaOrder): string {
     lines.push(row("Tipo:", order.deliveryType));
   }
   if (order.scheduledFor) {
-    const d = new Date(order.scheduledFor);
-    const hh = `${String(d.getHours()).padStart(2, "0")}:${String(
-      d.getMinutes(),
-    ).padStart(2, "0")}`;
-    lines.push(row("Reserva:", hh));
+    lines.push(row("Reserva:", formatLocalTime(order.scheduledFor)));
     if ((order.reserveLeadMin ?? 0) > 0) {
       lines.push(row("Avisar:", `${order.reserveLeadMin} min antes`));
     }
@@ -377,8 +421,51 @@ export function formatComanda(order: ComandaOrder): string {
   }
 
   lines.push(repeat("-", WIDTH));
-  lines.push(pricedRow("TOTAL", order.total));
+  if (station && sharedStations) {
+    const stationTotal = order.items.reduce(
+      (sum, item) => sum + comandaItemTotal(item),
+      0,
+    );
+    lines.push(pricedRow(`SUBTOTAL ${station}`, stationTotal));
+    lines.push(pricedRow("TOTAL GENERAL", order.total));
+  } else {
+    lines.push(pricedRow("TOTAL", order.total));
+  }
   lines.push(repeat("=", WIDTH));
 
   return `${lines.join("\n")}\n`;
+}
+
+function comandaItemTotal(item: ComandaItem): number {
+  const toppings = item.toppings.reduce((sum, t) => sum + t.unitPrice, 0);
+  return (item.unitPrice + toppings) * item.quantity;
+}
+
+/** Imprime una comanda por cada estación con productos (Cocina y/o Cafetería).
+ *  El enrutamiento es el mismo que usa Cajero: bebidas armadas a Cafetería y
+ *  platos según `Category.station`, con Cocina por defecto. */
+export async function printComandas(
+  settings: PrinterSettings,
+  order: ComandaOrder,
+  job: PrintJobMeta,
+): Promise<number> {
+  const stationByCategory = await getComandaStationMap();
+  const grouped = groupComandaItemsByStation(order.items, stationByCategory);
+  const sharedStations = hasSharedComandaStations(grouped);
+  let printed = 0;
+
+  for (const station of [KitchenStation.COCINA, KitchenStation.CAFETERIA]) {
+    const items = grouped[station];
+    if (items.length === 0) continue;
+    await printText(
+      settings,
+      formatComanda({ ...order, items }, station, sharedStations),
+      {
+        ...job,
+        title: `${order.isRound ? "comanda-ronda-" : "comanda-"}${station.toLowerCase()}`,
+      },
+    );
+    printed += 1;
+  }
+  return printed;
 }

@@ -1,5 +1,5 @@
 import { withAuth } from "next-auth/middleware";
-import { Role } from "@bbspos/types";
+import { hasOrderAccess } from "@/lib/session-access";
 
 const sessionCookie = {
   name:
@@ -20,14 +20,8 @@ export default withAuth({
   },
   callbacks: {
     authorized({ token }) {
-      if (!token) return false;
-      const role = token.role ?? Role.MESERO;
-      return (
-        role === Role.MESERO ||
-        role === Role.CAJERO ||
-        role === Role.ADMIN ||
-        role === Role.SUPER_ADMIN
-      );
+      if (!token || typeof token.id !== "string" || !token.id) return false;
+      return hasOrderAccess(token.role);
     },
   },
   pages: {

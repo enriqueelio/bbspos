@@ -522,6 +522,11 @@ model CashMovement {
   voidedAt    DateTime?
   voidedById  String?
   voidedBy    User?              @relation("CashMovementVoidedBy", fields: [voidedById], references: [id])
+  // Reversión compensatoria de un movimiento automático (AUTO_CLOSE). El
+  // índice único impide revertir dos veces el mismo movimiento original.
+  reversalOfId String?          @unique
+  reversalOf   CashMovement?     @relation("CashMovementReversal", fields: [reversalOfId], references: [id], onDelete: SetNull)
+  reversedBy   CashMovement?     @relation("CashMovementReversal")
 
   @@index([date])
   @@index([cashCloseId])
@@ -536,6 +541,7 @@ enum CashMovementType {
 enum CashMovementSource {
   MANUAL
   AUTO_CLOSE
+  AUTO_CLOSE_REVERSAL
 }
 
 enum FlavorCategory {
@@ -599,4 +605,27 @@ enum BenefitMetric {
 enum CustomerRewardType {
   OTORGADO
   CANJE
+}
+
+model CartSession {
+  cartId    String   @id
+  userId    String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId])
+}
+
+model OrderIdempotency {
+  id           String   @id @default(cuid())
+  scope        String
+  key          String
+  userId       String
+  requestHash  String
+  responseJson String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([scope, userId, key])
+  @@index([userId])
 }

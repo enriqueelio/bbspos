@@ -1,25 +1,31 @@
 import { getServerSession } from "next-auth";
+import { prisma } from "@bbspos/db";
 import { authOptions } from "@/lib/auth";
-import { Role, type Role as RoleType } from "@bbspos/types";
+import type { Role } from "@bbspos/types";
+import { hasOrderAccess } from "@/lib/session-access";
+
+export { hasOrderAccess };
+
+export async function getActiveOrderUser(userId: string | null | undefined) {
+  if (!userId) return null;
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, role: true, active: true },
+  });
+  if (!user || !user.active || !hasOrderAccess(user.role)) return null;
+  return { id: user.id, role: user.role as Role };
+}
 
 export async function getRequiredSession() {
   const session = await getServerSession(authOptions);
-  if (!session?.user) {
+  if (!session?.user?.id) {
     throw new Error("No autorizado");
   }
-  const role = session.user.role;
-  if (!role || !hasOrderAccess(role)) {
+  const activeUser = await getActiveOrderUser(session.user.id);
+  if (!activeUser) {
     throw new Error("No autorizado");
   }
+  session.user.id = activeUser.id;
+  session.user.role = activeUser.role;
   return session;
-}
-
-/** Acceso al terminal de toma de pedidos: mesero, cajero, admin y super admin. */
-export function hasOrderAccess(role: RoleType): boolean {
-  return (
-    role === Role.MESERO ||
-    role === Role.CAJERO ||
-    role === Role.ADMIN ||
-    role === Role.SUPER_ADMIN
-  );
 }

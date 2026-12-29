@@ -130,12 +130,16 @@ export async function resetStaleMenuDelDia() {
  *  deja fuera un pedido (el que se está editando: sus ítems viejos van a ser
  *  reemplazados y si no, se contarían dos veces). */
 function lunchSaleWhere(
+  ids: string[],
   names: string[],
   bounds: { gte: Date; lt: Date },
   excludeOrderId?: string | null,
 ) {
   return {
-    menuItemName: { in: names },
+    OR: [
+      { menuItemId: { in: ids } },
+      { menuItemId: null, menuItemName: { in: names } },
+    ],
     order: {
       status: { not: "ANULADO" as const },
       ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
@@ -215,23 +219,34 @@ export async function lunchStockRows(
       include: { adjusts: { select: { delta: true } } },
     }),
     db.orderItem.findMany({
-      where: lunchSaleWhere(names, bounds, options.excludeOrderId),
-      select: { menuItemName: true, quantity: true },
+      where: lunchSaleWhere(ids, names, bounds, options.excludeOrderId),
+      select: { menuItemId: true, menuItemName: true, quantity: true },
     }),
     heldByItem(db, date, ids, options.excludeCartId),
   ]);
 
-  const soldByName = new Map<string, number>();
+  const soldById = new Map<string, number>();
+  const soldByLegacyName = new Map<string, number>();
   for (const sale of sales) {
-    const name = sale.menuItemName;
-    if (name == null) continue;
-    soldByName.set(name, (soldByName.get(name) ?? 0) + sale.quantity);
+    if (sale.menuItemId) {
+      soldById.set(
+        sale.menuItemId,
+        (soldById.get(sale.menuItemId) ?? 0) + sale.quantity,
+      );
+    } else if (sale.menuItemName) {
+      soldByLegacyName.set(
+        sale.menuItemName,
+        (soldByLegacyName.get(sale.menuItemName) ?? 0) + sale.quantity,
+      );
+    }
   }
 
   const quotaByItem = new Map(quotas.map((q) => [q.menuItemId, q]));
   for (const target of targets) {
     const quota = quotaByItem.get(target.id);
-    const sold = soldByName.get(target.name) ?? 0;
+    const sold =
+      (soldById.get(target.id) ?? 0) +
+      (soldByLegacyName.get(target.name) ?? 0);
     const heldTotal = held.totals.get(target.id) ?? 0;
     const heldMine = held.mine.get(target.id) ?? 0;
     // Lo apartado por otras cajas es lo que de verdad me quita disponibilidad.
@@ -441,6 +456,7 @@ export async function lunchStockHistory(days = 14): Promise<LunchHistoryRow[]> {
         },
       },
       select: {
+        menuItemId: true,
         menuItemName: true,
         quantity: true,
         order: { select: { scheduledFor: true, createdAt: true } },
@@ -454,12 +470,23 @@ export async function lunchStockHistory(days = 14): Promise<LunchHistoryRow[]> {
   ]);
 
   const nameById = new Map(items.map((i) => [i.id, i.name]));
-  const soldByDateName = new Map<string, number>();
+  const soldByDateItem = new Map<string, number>();
+  const soldByDateLegacyName = new Map<string, number>();
   for (const sale of sales) {
-    const name = sale.menuItemName;
-    if (name == null) continue;
-    const key = `${zonedDateKey(sale.order.scheduledFor ?? sale.order.createdAt)}|${name}`;
-    soldByDateName.set(key, (soldByDateName.get(key) ?? 0) + sale.quantity);
+    const dateKey = zonedDateKey(sale.order.scheduledFor ?? sale.order.createdAt);
+    if (sale.menuItemId) {
+      const key = `${dateKey}|${sale.menuItemId}`;
+      soldByDateItem.set(
+        key,
+        (soldByDateItem.get(key) ?? 0) + sale.quantity,
+      );
+    } else if (sale.menuItemName) {
+      const key = `${dateKey}|${sale.menuItemName}`;
+      soldByDateLegacyName.set(
+        key,
+        (soldByDateLegacyName.get(key) ?? 0) + sale.quantity,
+      );
+    }
   }
   const heldByDateItem = new Map<string, number>();
   for (const hold of holds) {
@@ -471,7 +498,9 @@ export async function lunchStockHistory(days = 14): Promise<LunchHistoryRow[]> {
     .flatMap((quota) => {
       const name = nameById.get(quota.menuItemId);
       if (name == null) return [];
-      const sold = soldByDateName.get(`${quota.date}|${name}`) ?? 0;
+      const sold =
+        (soldByDateItem.get(`${quota.date}|${quota.menuItemId}`) ?? 0) +
+        (soldByDateLegacyName.get(`${quota.date}|${name}`) ?? 0);
       const held = heldByDateItem.get(`${quota.date}|${quota.menuItemId}`) ?? 0;
       const delta = quota.adjusts.reduce((acc, a) => acc + a.delta, 0);
       return [

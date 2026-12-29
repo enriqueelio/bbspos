@@ -7,6 +7,7 @@ import {
   getCashCloseStats,
   getCashCloses,
   getCashMovements,
+  getVoidedCashMovements,
 } from "@/lib/cash-close";
 import { ReportView } from "@/components/report-view";
 import { ReportActions } from "@/components/report-actions";
@@ -274,10 +275,17 @@ export default async function CashierPage({
 
   if (tab === "cierre") {
     const key = todayKey();
-    const [stats, closes, movements, printableOrders] = await Promise.all([
+    const [
+      stats,
+      closes,
+      movements,
+      voidedMovements,
+      printableOrders,
+    ] = await Promise.all([
       getCashCloseStats(key, session.user.id),
       getCashCloses(key, session.user.id),
       getCashMovements(key, session.user.id),
+      getVoidedCashMovements(key, session.user.id),
       getPrintableOrders(),
     ]);
 
@@ -294,6 +302,7 @@ export default async function CashierPage({
             stats={stats}
             closes={closes}
             movements={movements}
+            voidedMovements={voidedMovements}
             canClose={session.user.role !== Role.MESERO}
           />
         </div>

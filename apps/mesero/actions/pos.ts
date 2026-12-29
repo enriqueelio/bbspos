@@ -14,25 +14,29 @@ import {
   touchCartLunchHolds,
   isLunchCutoffPassed,
   dayBounds,
+  ensureCartOwned,
+  CartOwnershipError,
+  runIdempotent,
+  updateIdempotentResponse,
+  hashRequest,
+  IdempotencyConflictError,
   type Prisma,
 } from "@bbspos/db";
 import {
-  isLunchItem,
-  isMenuItemActiveOnWeekday,
   OrderStatus,
   PROMOS_CATEGORY_KEY,
-  zonedWeekday,
   type CartItem,
   type Catalog,
   type LunchStockState,
   type Order,
 } from "@bbspos/types";
 import { getRequiredSession } from "@/lib/session";
-import { CART_ID_COOKIE } from "@/lib/cart-id";
-import { printText, formatComanda, getPrinterConfig } from "@/lib/printing";
-import productosTiempoData from "../../../data/productos-tiempo.json";
+import { cartIdCookieName } from "@/lib/cart-id";
+import { printComandas, getPrinterConfig, toComandaItems } from "@/lib/printing";
+import { priceOrderItems, OrderPricingError } from "@/lib/order-pricing";
 
-const productosTiempo = productosTiempoData as Record<string, number>;
+const CREATE_ORDER_SCOPE = "MESERO_CREATE_ORDER";
+const ADD_ROUND_SCOPE = "MESERO_ADD_ROUND";
 
 const orderInclude = {
   items: { include: { toppings: true } },
@@ -61,35 +65,16 @@ function actionFailure(error: string): ActionFailure {
 }
 
 function expectedErrorMessage(e: unknown): string | null {
-  if (e instanceof OrderActionError || e instanceof LunchCapacityError) {
+  if (
+    e instanceof OrderActionError ||
+    e instanceof LunchCapacityError ||
+    e instanceof OrderPricingError ||
+    e instanceof IdempotencyConflictError ||
+    e instanceof CartOwnershipError
+  ) {
     return e.message;
   }
   return null;
-}
-
-function productionMinutesFor(item: CartItem): number {
-  if (item.kind === "DRINK") return productosTiempo["Bubble Tea"] ?? 5;
-  return (
-    productosTiempo[item.name] ?? productosTiempo[item.optionName ?? ""] ?? 10
-  );
-}
-
-function lunchDemand(items: CartItem[]) {
-  const demand = new Map<
-    string,
-    { menuItemId: string; name: string; quantity: number }
-  >();
-  for (const item of items) {
-    if (!isLunchItem(item)) continue;
-    const row = demand.get(item.menuItemId) ?? {
-      menuItemId: item.menuItemId,
-      name: item.name,
-      quantity: 0,
-    };
-    row.quantity += item.quantity;
-    demand.set(item.menuItemId, row);
-  }
-  return [...demand.values()];
 }
 
 function toPlainOrder(order: OrderWithRelations): Order {
@@ -135,168 +120,32 @@ function toPlainOrder(order: OrderWithRelations): Order {
   };
 }
 
-async function priceOrderItems(items: CartItem[]) {
-  const toppingIds = [
-    ...new Set(
-      items.flatMap((item) =>
-        item.kind === "DRINK" ? item.toppings.map((t) => t.id) : [],
-      ),
-    ),
-  ];
+type CreateOrderSuccess = {
+  ok: true;
+  orderId: string;
+  seq: number;
+  daySeq: number;
+  total: number;
+  printStatus: ComandaPrintStatus;
+};
 
-  const [dbToppings, drinkPrices, dbOptions, dbMenuItems] =
-    await Promise.all([
-      prisma.topping.findMany({ where: { id: { in: toppingIds } } }),
-      prisma.drinkPrice.findMany(),
-      prisma.menuItemOption.findMany({
-        where: {
-          id: {
-            in: items
-              .filter((i) => i.kind === "MENU_ITEM")
-              .map((i) => i.optionId)
-              .filter((id): id is string => Boolean(id)),
-          },
-        },
-      }),
-      prisma.menuItem.findMany({
-        where: {
-          id: {
-            in: items
-              .filter((i) => i.kind === "MENU_ITEM")
-              .map((i) => i.menuItemId),
-          },
-        },
-      }),
-    ]);
+type RoundSuccess = {
+  ok: true;
+  orderId: string;
+  total: number;
+  roundTotal: number;
+  printStatus: ComandaPrintStatus;
+};
 
-  const drinkPriceByCombo = new Map(
-    drinkPrices.map((p) => [
-      `${p.category}|${p.sizeId}|${p.bobaTypeId}`,
-      p.price,
-    ]),
-  );
-  const toppingById = new Map(dbToppings.map((t) => [t.id, t]));
-  const optionById = new Map(dbOptions.map((o) => [o.id, o]));
-  const menuItemById = new Map(dbMenuItems.map((m) => [m.id, m]));
+type StoredRoundResult = {
+  result: RoundSuccess;
+  printItemIds: string[];
+  printCreatedAt: string;
+};
 
-  let total = 0;
-  const orderItems: Prisma.OrderItemCreateWithoutOrderInput[] = items.map(
-    (item) => {
-      if (item.quantity <= 0) {
-        throw new OrderActionError("La cantidad del producto no es válida.");
-      }
-      if (item.kind === "DRINK") {
-        const base = drinkPriceByCombo.get(
-          `${item.category}|${item.size.id}|${item.bobaType.id}`,
-        );
-        if (base === undefined) {
-          throw new OrderActionError(
-            "La combinación seleccionada no está disponible.",
-          );
-        }
-        const toppings = item.toppings.map((t) => {
-          const dbTopping = toppingById.get(t.id);
-          if (!dbTopping || dbTopping.price <= 0) {
-            throw new OrderActionError(
-              "Uno de los extras seleccionados ya no está disponible.",
-            );
-          }
-          return {
-            toppingId: dbTopping.id,
-            toppingName: dbTopping.name,
-            unitPrice: dbTopping.price,
-          };
-        });
-        if (base <= 0) {
-          throw new OrderActionError(
-            "El precio de la bebida no está configurado.",
-          );
-        }
-        total +=
-          (base + toppings.reduce((sum, t) => sum + t.unitPrice, 0)) *
-          item.quantity;
-        return {
-          sizeId: item.size.id,
-          flavorId: item.flavor.id,
-          bobaTypeId: item.bobaType.id,
-          sizeName: item.size.name,
-          flavorName: item.flavor.name,
-          flavorCategory: item.category,
-          bobaTypeName: item.bobaType.name,
-          unitPrice: base,
-          quantity: item.quantity,
-          tiempoProduccion: productionMinutesFor(item),
-          toppings: { create: toppings },
-        };
-      }
-
-      const dbItem = menuItemById.get(item.menuItemId);
-      if (
-        !dbItem ||
-        !dbItem.available ||
-        !isMenuItemActiveOnWeekday(dbItem.activeDays, zonedWeekday())
-      ) {
-        throw new OrderActionError("El producto no está disponible hoy.");
-      }
-      let unitPrice: number | undefined;
-      if (item.optionId) {
-        const option = optionById.get(item.optionId);
-        if (!option || option.menuItemId !== dbItem.id) {
-          throw new OrderActionError(
-            "La opción seleccionada no está disponible.",
-          );
-        }
-        unitPrice = option.price;
-      } else {
-        unitPrice = dbItem.price;
-      }
-      if (unitPrice === undefined || unitPrice <= 0) {
-        throw new OrderActionError(
-          "El precio del producto no está configurado.",
-        );
-      }
-      total += unitPrice * item.quantity;
-      return {
-        menuItemId: item.menuItemId,
-        menuItemOptionId: item.optionId,
-        menuItemName: item.name,
-        menuItemCategory: item.category,
-        menuItemOptionName: item.optionName,
-        menuItemDetail: item.detail,
-        unitPrice,
-        quantity: item.quantity,
-        tiempoProduccion: productionMinutesFor(item),
-      };
-    },
-  );
-
-  const tiempoEstimado = items.reduce(
-    (max, item) => Math.max(max, productionMinutesFor(item)),
-    0,
-  );
-
-  return { orderItems, total, tiempoEstimado };
-}
-
-function toComandaItems(items: PrintableOrder["items"]) {
-  return items.map((item) => ({
-    sizeName: item.sizeName,
-    flavorName: item.flavorName,
-    bobaTypeName: item.bobaTypeName,
-    menuItemName: item.menuItemName,
-    menuItemOptionName: item.menuItemOptionName,
-    menuItemDetail: item.menuItemDetail,
-    unitPrice: item.unitPrice,
-    quantity: item.quantity,
-    toppings: item.toppings.map((topping) => ({
-      toppingName: topping.toppingName,
-      unitPrice: topping.unitPrice,
-    })),
-  }));
-}
-
-function formatOrderComanda(
+async function printOrderComanda(
   order: PrintableOrder,
+  settings: NonNullable<Awaited<ReturnType<typeof getPrinterConfig>>>,
   options?: {
     items?: PrintableOrder["items"];
     isRound?: boolean;
@@ -305,32 +154,28 @@ function formatOrderComanda(
     notes?: string | null;
   },
 ) {
-  return formatComanda({
-    seq: order.seq,
-    daySeq: order.daySeq,
-    tableLabel: order.tableLabel,
-    customerName: order.customerName,
-    notes: options?.notes !== undefined ? options.notes : order.notes,
-    deliveryType: order.deliveryType,
-    scheduledFor: order.scheduledFor,
-    reserveLeadMin: order.reserveLeadMin,
-    createdAt: options?.createdAt ?? order.createdAt,
-    total: options?.total ?? order.total,
-    isRound: options?.isRound,
-    items: toComandaItems(options?.items ?? order.items),
-  });
-}
-
-async function printOrderComanda(
-  order: PrintableOrder,
-  settings: NonNullable<Awaited<ReturnType<typeof getPrinterConfig>>>,
-  options?: Parameters<typeof formatOrderComanda>[1],
-) {
-  await printText(settings, formatOrderComanda(order, options), {
-    title: options?.isRound ? "comanda-ronda" : "ticket",
-    number: order.daySeq ?? order.seq,
-    date: options?.createdAt ?? order.createdAt,
-  });
+  await printComandas(
+    settings,
+    {
+      seq: order.seq,
+      daySeq: order.daySeq,
+      tableLabel: order.tableLabel,
+      customerName: order.customerName,
+      notes: options?.notes !== undefined ? options.notes : order.notes,
+      deliveryType: order.deliveryType,
+      scheduledFor: order.scheduledFor,
+      reserveLeadMin: order.reserveLeadMin,
+      createdAt: options?.createdAt ?? order.createdAt,
+      total: options?.total ?? order.total,
+      isRound: options?.isRound,
+      items: toComandaItems(options?.items ?? order.items),
+    },
+    {
+      title: options?.isRound ? "comanda-ronda" : "ticket",
+      number: order.daySeq ?? order.seq,
+      date: options?.createdAt ?? order.createdAt,
+    },
+  );
 }
 
 function roundBlockReason(order: {
@@ -356,9 +201,18 @@ function roundBlockReason(order: {
 export async function getPosCatalog(
   cartIdArg?: string | null,
 ): Promise<Catalog> {
-  await getRequiredSession();
+  const session = await getRequiredSession();
   const jar = await cookies();
-  const cartId = cartIdArg ?? jar.get(CART_ID_COOKIE)?.value ?? null;
+  const rawCartId =
+    cartIdArg ?? jar.get(cartIdCookieName(session.user.id))?.value ?? null;
+  let cartId: string | null = null;
+  if (rawCartId) {
+    try {
+      cartId = await ensureCartOwned(prisma, rawCartId, session.user.id);
+    } catch (e) {
+      if (!(e instanceof CartOwnershipError)) throw e;
+    }
+  }
 
   const [
     sizes,
@@ -480,8 +334,11 @@ export async function getOpenOrders(): Promise<Order[]> {
   const rows = await prisma.order.findMany({
     where: {
       createdAt: { gte: bounds.gte, lt: bounds.lt },
-      status: { in: [OrderStatus.RECIBIDO, OrderStatus.ACEPTADO] },
-      OR: [{ scheduledFor: null }, { reservationConfirmed: true }],
+      status: { not: OrderStatus.ANULADO },
+      AND: [
+        { OR: [{ deliveredAt: null }, { paidAt: null }] },
+        { OR: [{ scheduledFor: null }, { reservationConfirmed: true }] },
+      ],
     },
     include: orderInclude,
     orderBy: { createdAt: "asc" },
@@ -489,26 +346,44 @@ export async function getOpenOrders(): Promise<Order[]> {
   return rows.map(toPlainOrder);
 }
 
+async function resolveOwnedCart(
+  rawCartId: string | null | undefined,
+  userId: string,
+  cookieName: string,
+): Promise<string> {
+  const jar = await cookies();
+  const effectiveRaw = rawCartId ?? jar.get(cookieName)?.value ?? "";
+  return ensureCartOwned(prisma, effectiveRaw, userId);
+}
+
+async function printCreateComanda(
+  orderId: string,
+): Promise<ComandaPrintStatus> {
+  const settings = await getPrinterConfig();
+  if (!settings) return "not_configured";
+  const printed = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: printInclude,
+  });
+  if (!printed) {
+    throw new Error("No se encontró el pedido para imprimir su comanda.");
+  }
+  await printOrderComanda(printed, settings);
+  return "printed";
+}
+
 export async function createPosOrder(
   items: CartItem[],
-  customerName?: string,
+  notes?: string | null,
   deliveryType?: string | null,
   tableLabel?: string | null,
   cartId?: string | null,
-): Promise<
-  | {
-      ok: true;
-      orderId: string;
-      seq: number;
-      daySeq: number;
-      total: number;
-      printStatus: ComandaPrintStatus;
-    }
-  | ActionFailure
-> {
+  clientRequestId?: string | null,
+): Promise<CreateOrderSuccess | ActionFailure> {
   const session = await getRequiredSession();
+  const userId = session.user.id;
 
-  if (items.length === 0) {
+  if (!Array.isArray(items) || items.length === 0) {
     return actionFailure("El carrito está vacío.");
   }
 
@@ -522,71 +397,90 @@ export async function createPosOrder(
     return actionFailure("Indica la mesa antes de enviar el pedido.");
   }
   const storedTable = orderType === "LLEVAR" ? null : trimmedTable;
+  const storedNotes = notes?.trim() || null;
 
-  const jar = await cookies();
-  const effectiveCartId =
-    cartId ?? jar.get(CART_ID_COOKIE)?.value ?? "";
-
-  let priced: Awaited<ReturnType<typeof priceOrderItems>>;
+  let effectiveCartId: string;
   try {
-    priced = await priceOrderItems(items);
+    effectiveCartId = await resolveOwnedCart(
+      cartId,
+      userId,
+      cartIdCookieName(userId),
+    );
   } catch (e) {
     const expected = expectedErrorMessage(e);
     if (expected) return actionFailure(expected);
-    console.error("No se pudo calcular el pedido:", e);
+    console.error("No se pudo validar el carrito del pedido:", e);
     return actionFailure(
       "No se pudo crear el pedido. Intenta de nuevo o contacta al administrador.",
     );
   }
 
-  let order: Awaited<ReturnType<typeof prisma.order.create>>;
+  const requestHash = hashRequest({
+    items,
+    notes: storedNotes,
+    tableLabel: storedTable,
+    deliveryType: orderType,
+    cartId: effectiveCartId,
+  });
+  const scopedKey = typeof clientRequestId === "string" ? clientRequestId : "";
+
+  let outcome: { replay: boolean; response: CreateOrderSuccess };
   try {
-    const dbUser = await prisma.user.findUnique({
-      where: { id: session.user.id },
-      select: { id: true },
-    });
+    outcome = await runIdempotent<CreateOrderSuccess>({
+      scope: CREATE_ORDER_SCOPE,
+      userId,
+      key: scopedKey,
+      requestHash,
+      execute: async (tx) => {
+        const priced = await priceOrderItems(items, tx);
+        await assertLunchCapacity(
+          tx,
+          effectiveCartId,
+          priced.lunchDemand,
+          todayKey(),
+        );
 
-    order = await prisma.$transaction(async (tx) => {
-      await assertLunchCapacity(
-        tx,
-        effectiveCartId,
-        lunchDemand(items),
-        todayKey(),
-      );
+        const first = await tx.order.findFirst({
+          orderBy: { seq: "desc" },
+          select: { seq: true },
+        });
+        const seq = (first?.seq ?? 0) + 1;
 
-      const first = await tx.order.findFirst({
-        orderBy: { seq: "desc" },
-        select: { seq: true },
-      });
-      const seq = (first?.seq ?? 0) + 1;
+        const orderDate = todayKey();
+        const last = await tx.order.findFirst({
+          where: { orderDate },
+          orderBy: { daySeq: "desc" },
+          select: { daySeq: true },
+        });
+        const daySeq = (last?.daySeq ?? 0) + 1;
 
-      const orderDate = todayKey();
-      const last = await tx.order.findFirst({
-        where: { orderDate },
-        orderBy: { daySeq: "desc" },
-        select: { daySeq: true },
-      });
-      const daySeq = (last?.daySeq ?? 0) + 1;
-
-      const created = await tx.order.create({
-        data: {
-          customerName: customerName?.trim() || null,
-          tableLabel: storedTable,
-          deliveryType: orderType,
-          status: OrderStatus.ACEPTADO,
-          seq,
-          orderDate,
-          daySeq,
-          total: priced.total,
-          tiempoEstimado: priced.tiempoEstimado,
-          userId: dbUser ? dbUser.id : null,
-          items: {
-            create: priced.orderItems,
+        const created = await tx.order.create({
+          data: {
+            notes: storedNotes,
+            tableLabel: storedTable,
+            deliveryType: orderType,
+            status: OrderStatus.ACEPTADO,
+            seq,
+            orderDate,
+            daySeq,
+            total: priced.total,
+            tiempoEstimado: priced.tiempoEstimado,
+            userId,
+            items: {
+              create: priced.orderItems,
+            },
           },
-        },
-      });
-      await consumeCartLunchHolds(tx, effectiveCartId);
-      return created;
+        });
+        await consumeCartLunchHolds(tx, effectiveCartId);
+        return {
+          ok: true as const,
+          orderId: created.id,
+          seq: created.seq ?? 0,
+          daySeq: created.daySeq ?? 0,
+          total: priced.total,
+          printStatus: "failed" as ComandaPrintStatus,
+        };
+      },
     });
   } catch (e) {
     const expected = expectedErrorMessage(e);
@@ -598,114 +492,126 @@ export async function createPosOrder(
   }
 
   revalidatePath("/");
+  if (outcome.replay) return outcome.response;
 
   let printStatus: ComandaPrintStatus = "failed";
   try {
-    const settings = await getPrinterConfig();
-    if (!settings) {
-      printStatus = "not_configured";
-    } else {
-      const printed = await prisma.order.findUnique({
-        where: { id: order.id },
-        include: printInclude,
-      });
-      if (!printed) {
-        throw new Error("No se encontró el pedido para imprimir su comanda.");
-      }
-      await printOrderComanda(printed, settings);
-      printStatus = "printed";
-    }
+    printStatus = await printCreateComanda(outcome.response.orderId);
   } catch (e) {
     console.error("No se pudo imprimir la comanda al crear el pedido:", e);
   }
 
-  return {
-    ok: true,
-    orderId: order.id,
-    seq: order.seq ?? 0,
-    daySeq: order.daySeq ?? 0,
-    total: priced.total,
+  const finalResponse: CreateOrderSuccess = {
+    ...outcome.response,
     printStatus,
   };
+  try {
+    await updateIdempotentResponse(
+      CREATE_ORDER_SCOPE,
+      userId,
+      scopedKey,
+      finalResponse,
+    );
+  } catch (e) {
+    console.error("No se pudo guardar el estado de impresión del pedido:", e);
+  }
+  return finalResponse;
 }
 
 export async function addOrderRound(
   orderId: string,
   items: CartItem[],
   cartId?: string | null,
-): Promise<
-  | {
-      ok: true;
-      orderId: string;
-      total: number;
-      roundTotal: number;
-      printStatus: ComandaPrintStatus;
-    }
-  | ActionFailure
-> {
-  await getRequiredSession();
+  clientRequestId?: string | null,
+): Promise<RoundSuccess | ActionFailure> {
+  const session = await getRequiredSession();
+  const userId = session.user.id;
 
-  if (items.length === 0) {
+  if (!Array.isArray(items) || items.length === 0) {
     return actionFailure("El carrito está vacío.");
   }
 
-  const jar = await cookies();
-  const effectiveCartId =
-    cartId ?? jar.get(CART_ID_COOKIE)?.value ?? "";
-
-  const now = new Date();
-  let priced: Awaited<ReturnType<typeof priceOrderItems>>;
-  let result: { updated: PrintableOrder; newItems: PrintableOrder["items"] };
+  let effectiveCartId: string;
   try {
-    const current = await prisma.order.findUnique({
-      where: { id: orderId },
-      select: { id: true, status: true, paidAt: true, deliveredAt: true },
-    });
-    if (!current) {
-      return actionFailure("Pedido no encontrado.");
-    }
-    const blocked = roundBlockReason(current);
-    if (blocked) {
-      return actionFailure(blocked);
-    }
+    effectiveCartId = await resolveOwnedCart(
+      cartId,
+      userId,
+      cartIdCookieName(userId),
+    );
+  } catch (e) {
+    const expected = expectedErrorMessage(e);
+    if (expected) return actionFailure(expected);
+    console.error("No se pudo validar el carrito de la ronda:", e);
+    return actionFailure(
+      "No se pudo agregar la ronda. Intenta de nuevo o contacta al administrador.",
+    );
+  }
 
-    priced = await priceOrderItems(items);
+  const requestHash = hashRequest({
+    orderId,
+    items,
+    cartId: effectiveCartId,
+  });
+  const scopedKey = typeof clientRequestId === "string" ? clientRequestId : "";
+  const now = new Date();
 
-    result = await prisma.$transaction(async (tx) => {
-      const order = await tx.order.findUnique({
-        where: { id: orderId },
-        include: { items: { select: { id: true } } },
-      });
-      if (!order) {
-        throw new OrderActionError("Pedido no encontrado.");
-      }
-      const txBlocked = roundBlockReason(order);
-      if (txBlocked) {
-        throw new OrderActionError(txBlocked);
-      }
+  let outcome: { replay: boolean; response: StoredRoundResult };
+  try {
+    outcome = await runIdempotent<StoredRoundResult>({
+      scope: ADD_ROUND_SCOPE,
+      userId,
+      key: scopedKey,
+      requestHash,
+      execute: async (tx) => {
+        const order = await tx.order.findUnique({
+          where: { id: orderId },
+          include: { items: { select: { id: true } } },
+        });
+        if (!order) {
+          throw new OrderActionError("Pedido no encontrado.");
+        }
+        const blocked = roundBlockReason(order);
+        if (blocked) {
+          throw new OrderActionError(blocked);
+        }
 
-      await assertLunchCapacity(
-        tx,
-        effectiveCartId,
-        lunchDemand(items),
-        todayKey(),
-      );
+        const priced = await priceOrderItems(items, tx);
+        await assertLunchCapacity(
+          tx,
+          effectiveCartId,
+          priced.lunchDemand,
+          todayKey(),
+        );
 
-      const existingIds = new Set(order.items.map((item) => item.id));
-      const updated = await tx.order.update({
-        where: { id: orderId },
-        data: {
-          total: { increment: priced.total },
-          tiempoEstimado: Math.max(order.tiempoEstimado, priced.tiempoEstimado),
-          items: { create: priced.orderItems },
-        },
-        include: printInclude,
-      });
-      await consumeCartLunchHolds(tx, effectiveCartId);
-      return {
-        updated,
-        newItems: updated.items.filter((item) => !existingIds.has(item.id)),
-      };
+        const existingIds = new Set(order.items.map((item) => item.id));
+        const updated = await tx.order.update({
+          where: { id: orderId },
+          data: {
+            total: { increment: priced.total },
+            tiempoEstimado: Math.max(
+              order.tiempoEstimado,
+              priced.tiempoEstimado,
+            ),
+            items: { create: priced.orderItems },
+          },
+          include: printInclude,
+        });
+        await consumeCartLunchHolds(tx, effectiveCartId);
+        const newItems = updated.items.filter(
+          (item) => !existingIds.has(item.id),
+        );
+        return {
+          result: {
+            ok: true as const,
+            orderId,
+            total: updated.total,
+            roundTotal: priced.total,
+            printStatus: "failed" as ComandaPrintStatus,
+          },
+          printItemIds: newItems.map((item) => item.id),
+          printCreatedAt: now.toISOString(),
+        };
+      },
     });
   } catch (e) {
     const expected = expectedErrorMessage(e);
@@ -717,6 +623,7 @@ export async function addOrderRound(
   }
 
   revalidatePath("/");
+  if (outcome.replay) return outcome.response.result;
 
   let printStatus: ComandaPrintStatus = "failed";
   try {
@@ -724,11 +631,20 @@ export async function addOrderRound(
     if (!settings) {
       printStatus = "not_configured";
     } else {
-      await printOrderComanda(result.updated, settings, {
-        items: result.newItems,
+      const updated = await prisma.order.findUnique({
+        where: { id: orderId },
+        include: printInclude,
+      });
+      if (!updated) {
+        throw new Error("No se encontró el pedido para imprimir la ronda.");
+      }
+      const newItemIds = new Set(outcome.response.printItemIds);
+      const newItems = updated.items.filter((item) => newItemIds.has(item.id));
+      await printOrderComanda(updated, settings, {
+        items: newItems,
         isRound: true,
-        total: priced.total,
-        createdAt: now,
+        total: outcome.response.result.roundTotal,
+        createdAt: new Date(outcome.response.printCreatedAt),
         notes: null,
       });
       printStatus = "printed";
@@ -737,13 +653,24 @@ export async function addOrderRound(
     console.error("No se pudo imprimir la comanda de la ronda:", e);
   }
 
-  return {
-    ok: true,
-    orderId,
-    total: result.updated.total,
-    roundTotal: priced.total,
-    printStatus,
+  const finalStored: StoredRoundResult = {
+    ...outcome.response,
+    result: {
+      ...outcome.response.result,
+      printStatus,
+    },
   };
+  try {
+    await updateIdempotentResponse(
+      ADD_ROUND_SCOPE,
+      userId,
+      scopedKey,
+      finalStored,
+    );
+  } catch (e) {
+    console.error("No se pudo guardar el estado de impresión de la ronda:", e);
+  }
+  return finalStored.result;
 }
 
 export async function deliverOrder(

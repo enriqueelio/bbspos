@@ -10,6 +10,7 @@
 // abandona el ticket, el apartado vence solo y las unidades vuelven a estar
 // libres sin que nadie limpie nada a mano.
 import { prisma } from "./index";
+import { normalizeCartId } from "./cart-ownership";
 import { zonedDateKey } from "./daily-report";
 import {
   HOLD_TTL_MIN,
@@ -41,7 +42,8 @@ export async function acquireLunchHold(
   menuItemId: string,
   quantity = 1,
 ): Promise<LunchStockRow> {
-  if (!cartId) {
+  const ownedCartId = normalizeCartId(cartId);
+  if (!ownedCartId) {
     throw new Error("La caja no tiene sesión de ticket para apartar unidades.");
   }
   if (isLunchCutoffPassed()) {
@@ -52,13 +54,17 @@ export async function acquireLunchHold(
   if (!Number.isInteger(quantity) || quantity < 1) {
     throw new Error("La cantidad a apartar debe ser al menos 1.");
   }
+  if (typeof menuItemId !== "string" || !menuItemId.trim()) {
+    throw new Error("El plato seleccionado no es válido.");
+  }
   const item = await requireTodayMenuItem(menuItemId);
   const date = zonedDateKey();
   const target: LunchStockTarget = { id: item.id, name: item.name };
 
   return prisma.$transaction(async (tx) => {
-    const row = (await lunchStockRows(tx, [target], date, { excludeCartId: cartId }))
-      .get(item.id)!;
+    const row = (
+      await lunchStockRows(tx, [target], date, { excludeCartId: ownedCartId })
+    ).get(item.id)!;
 
     if (row.planned == null || row.remaining == null) {
       throw new Error(`A ${item.name} todavía no se le asignó cantidad hoy.`);
@@ -74,7 +80,7 @@ export async function acquireLunchHold(
       where: {
         menuItemId,
         date,
-        cartId,
+        cartId: ownedCartId,
         expiresAt: { gt: new Date() },
       },
       select: { quantity: true },
@@ -98,8 +104,10 @@ export async function acquireLunchHold(
 
     const expiresAt = expiryFromNow();
     await tx.lunchHold.upsert({
-      where: { menuItemId_date_cartId: { menuItemId, date, cartId } },
-      create: { menuItemId, date, cartId, quantity, expiresAt },
+      where: {
+        menuItemId_date_cartId: { menuItemId, date, cartId: ownedCartId },
+      },
+      create: { menuItemId, date, cartId: ownedCartId, quantity, expiresAt },
       update: {
         // Si había un apartado vigente se le suma lo nuevo; si lo que había
         // estaba vencido la fila se reutiliza pero con la cantidad ABSOLUTA
@@ -111,7 +119,7 @@ export async function acquireLunchHold(
     });
 
     return (
-      await lunchStockRows(tx, [target], date, { excludeCartId: cartId })
+      await lunchStockRows(tx, [target], date, { excludeCartId: ownedCartId })
     ).get(item.id)!;
   });
 }
@@ -184,22 +192,48 @@ export async function reconcileCartLunchHolds(
   lines: { menuItemId: string; quantity: number }[],
 ): Promise<{ released: number; lost: string[] }> {
   if (!cartId) return { released: 0, lost: [] };
+  const ownedCartId = normalizeCartId(cartId);
+  if (!ownedCartId) {
+    throw new Error("El ticket no tiene una identidad válida.");
+  }
+  if (!Array.isArray(lines) || lines.length > 200) {
+    throw new Error("Las líneas del ticket no son válidas.");
+  }
+  for (const line of lines) {
+    if (
+      !line ||
+      typeof line.menuItemId !== "string" ||
+      !line.menuItemId.trim()
+    ) {
+      throw new Error("El plato del ticket no es válido.");
+    }
+    if (!Number.isInteger(line.quantity) || line.quantity < 1) {
+      throw new Error("La cantidad del ticket debe ser un entero mayor a cero.");
+    }
+  }
 
   // La jornada ya cerró: ningún apartado de hoy le pertenece a esta caja.
   if (isLunchCutoffPassed()) {
-    const released = await releaseCartLunchHolds(cartId);
+    const released = await releaseCartLunchHolds(ownedCartId);
     return { released, lost: [] };
   }
 
   const wanted = new Map<string, number>();
   for (const line of lines) {
-    wanted.set(line.menuItemId, (wanted.get(line.menuItemId) ?? 0) + line.quantity);
+    wanted.set(
+      line.menuItemId,
+      (wanted.get(line.menuItemId) ?? 0) + line.quantity,
+    );
   }
 
   // Solo los apartados VIGENTES cuentan como "mío": los vencidos son unidades
   // libres y hay que volver a pedirllas, no darlas por separadas.
   const mine = await prisma.lunchHold.findMany({
-    where: { cartId, date: zonedDateKey(), expiresAt: { gt: new Date() } },
+    where: {
+      cartId: ownedCartId,
+      date: zonedDateKey(),
+      expiresAt: { gt: new Date() },
+    },
     select: { id: true, menuItemId: true, quantity: true },
   });
 
@@ -222,7 +256,7 @@ export async function reconcileCartLunchHolds(
     const have = mine.find((h) => h.menuItemId === menuItemId)?.quantity ?? 0;
     for (let i = have; i < quantity; i += 1) {
       try {
-        await acquireLunchHold(cartId, menuItemId, 1);
+        await acquireLunchHold(ownedCartId, menuItemId, 1);
       } catch {
         const item = await requireTodayMenuItem(menuItemId);
         lost.push(item.name);
@@ -290,6 +324,9 @@ export async function assertLunchCapacity(
   const nameById = new Map(demand.map((d) => [d.menuItemId, d.name]));
   const byId = new Map<string, number>();
   for (const line of demand) {
+    if (!Number.isInteger(line.quantity) || line.quantity < 1) {
+      throw new LunchCapacityError("La cantidad solicitada no es válida.");
+    }
     byId.set(line.menuItemId, (byId.get(line.menuItemId) ?? 0) + line.quantity);
   }
   const targets: LunchStockTarget[] = [...byId.keys()].map((id) => ({

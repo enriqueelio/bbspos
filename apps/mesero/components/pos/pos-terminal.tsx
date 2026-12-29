@@ -39,7 +39,12 @@ import {
 import { getPosState, usePosCart } from "./pos-cart-store";
 
 const CATEGORIES = FlavorCategoryList;
-const TABLE_OPTIONS = Array.from({ length: 12 }, (_, i) => `Mesa ${i + 1}`);
+function newClientRequestId(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `mesero-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
 const BUBAS_PANE = "BUBAS";
 const NO_STOCK: LunchStockState = {
   planned: null,
@@ -178,6 +183,18 @@ export function PosTerminal({
     Record<string, LunchStockState>
   >({});
   const didMount = useRef(false);
+  const holdQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const pendingMenuItemIdsRef = useRef<Set<string>>(new Set());
+  const pendingHoldOpsRef = useRef(0);
+  const submittingRef = useRef(false);
+  const submitRequestRef = useRef<{
+    fingerprint: string;
+    key: string;
+  } | null>(null);
+  const [pendingMenuItemIds, setPendingMenuItemIds] = useState<Set<string>>(
+    new Set(),
+  );
+  const [holdOpsPending, setHoldOpsPending] = useState(false);
 
   // Al entrar (montar) se dejan los selectores en blanco para arrancar
   // un pedido nuevo sin arrastrar selecciones. En refrescos posteriores del
@@ -203,20 +220,48 @@ export function PosTerminal({
     setStockOverrides({});
   }, [catalog]);
 
+  function queueHoldOp<T>(
+    menuItemId: string | null,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    if (menuItemId) {
+      pendingMenuItemIdsRef.current.add(menuItemId);
+      setPendingMenuItemIds(new Set(pendingMenuItemIdsRef.current));
+    }
+    pendingHoldOpsRef.current += 1;
+    setHoldOpsPending(true);
+    const run = holdQueueRef.current.then(task, task);
+    holdQueueRef.current = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run.finally(() => {
+      pendingHoldOpsRef.current = Math.max(0, pendingHoldOpsRef.current - 1);
+      setHoldOpsPending(pendingHoldOpsRef.current > 0);
+      if (menuItemId) {
+        pendingMenuItemIdsRef.current.delete(menuItemId);
+        setPendingMenuItemIds(new Set(pendingMenuItemIdsRef.current));
+      }
+    });
+  }
+
   /** Deja los apartados de esta caja iguales a las líneas de almuerzo del ticket
    *  y avisa si otra caja se llevó alguna mientras tanto. */
   function syncTicketHolds() {
     if (!cart.cartId) return;
-    const live = getPosState();
-    syncLunchHolds(
-      cart.cartId,
-      live.items
-        .filter(isLunchItem)
-        .map((item) => ({
-          menuItemId: item.menuItemId,
-          quantity: item.quantity,
-        })),
-    )
+    const currentCartId = cart.cartId;
+    void queueHoldOp(null, () => {
+      const live = getPosState();
+      return syncLunchHolds(
+        currentCartId,
+        live.items
+          .filter(isLunchItem)
+          .map((item) => ({
+            menuItemId: item.menuItemId,
+            quantity: item.quantity,
+          })),
+      );
+    })
       .then(({ lost }) => {
         if (lost.length === 0) return;
         setError(
@@ -489,53 +534,62 @@ export function PosTerminal({
 
   // Tocar un almuerzo aparta primero la unidad para esta caja y recién después
   // agrega la línea; si otra caja se llevó lo último, el servidor lo rechaza.
-  async function tapMenuDayItem(menuItem: MenuItemView) {
-    if (lunchBlock(menuItem)) return;
-    setError(null);
-    try {
-      const next = await holdLunchUnits(cart.cartId, menuItem.id, 1);
-      applyStockOverride(menuItem.id, next);
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : "Otra caja ya tomó ese almuerzo. Actualizando…",
-      );
-      router.refresh();
+  function tapMenuDayItem(menuItem: MenuItemView) {
+    if (
+      lunchBlock(menuItem) ||
+      pendingMenuItemIdsRef.current.has(menuItem.id) ||
+      busy
+    ) {
       return;
     }
-    cart.addMenuItem({
-      menuItemId: menuItem.id,
-      name: menuItem.name,
-      category: menuItem.category,
-      categoryName: categoryNameOf(menuItem.category),
-      unitPrice: menuItem.price,
-      optionId: null,
-      optionName: null,
-    });
-    router.refresh();
-  }
-
-  async function changeItemQuantity(item: CartItem, target: number) {
-    const nextQuantity = Math.max(1, target);
-    const delta = nextQuantity - item.quantity;
-    if (delta === 0) return;
-    if (isLunchItem(item) && delta > 0) {
-      setError(null);
-      try {
-        applyStockOverride(
-          item.menuItemId,
-          await holdLunchUnits(cart.cartId, item.menuItemId, delta),
-        );
-      } catch (e) {
+    setError(null);
+    void queueHoldOp(menuItem.id, async () => {
+      const next = await holdLunchUnits(cart.cartId, menuItem.id, 1);
+      applyStockOverride(menuItem.id, next);
+      cart.addMenuItem({
+        menuItemId: menuItem.id,
+        name: menuItem.name,
+        category: menuItem.category,
+        categoryName: categoryNameOf(menuItem.category),
+        unitPrice: menuItem.price,
+        optionId: null,
+        optionName: null,
+      });
+    })
+      .then(() => {
+        router.refresh();
+      })
+      .catch((e) => {
         setError(
           e instanceof Error
             ? e.message
-            : "Ya no hay unidades disponibles de ese almuerzo.",
+            : "Otra caja ya tomó ese almuerzo. Actualizando…",
         );
+        router.refresh();
+      });
+  }
+
+  function changeItemQuantity(item: CartItem, target: number) {
+    const nextQuantity = Math.max(1, target);
+    const delta = nextQuantity - item.quantity;
+    if (delta === 0 || busy) return;
+    if (!isLunchItem(item)) {
+      cart.updateQuantity(item.id, nextQuantity);
+      return;
+    }
+    if (pendingMenuItemIdsRef.current.has(item.menuItemId)) return;
+    setError(null);
+    void queueHoldOp(item.menuItemId, async () => {
+      if (delta > 0) {
+        const next = await holdLunchUnits(
+          cart.cartId,
+          item.menuItemId,
+          delta,
+        );
+        applyStockOverride(item.menuItemId, next);
+        cart.updateQuantity(item.id, nextQuantity);
         return;
       }
-    } else if (isLunchItem(item)) {
       try {
         const next = await unholdLunchUnits(
           cart.cartId,
@@ -546,12 +600,24 @@ export function PosTerminal({
       } catch {
         // Quitar la línea nunca se bloquea: el TTL libera lo que quede.
       }
-    }
-    cart.updateQuantity(item.id, nextQuantity);
+      cart.updateQuantity(item.id, nextQuantity);
+    }).catch((e) => {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Ya no hay unidades disponibles de ese almuerzo.",
+      );
+    });
   }
 
-  async function removeCartItem(item: CartItem) {
-    if (isLunchItem(item)) {
+  function removeCartItem(item: CartItem) {
+    if (busy) return;
+    if (!isLunchItem(item)) {
+      cart.removeItem(item.id);
+      return;
+    }
+    if (pendingMenuItemIdsRef.current.has(item.menuItemId)) return;
+    void queueHoldOp(item.menuItemId, async () => {
       try {
         const next = await unholdLunchUnits(
           cart.cartId,
@@ -562,8 +628,8 @@ export function PosTerminal({
       } catch {
         // Quitar la línea nunca se bloquea: el TTL libera lo que quede.
       }
-    }
-    cart.removeItem(item.id);
+      cart.removeItem(item.id);
+    });
   }
 
   function printWarningMessage(
@@ -582,7 +648,19 @@ export function PosTerminal({
   }
 
   async function submit() {
+    if (submittingRef.current || busy) return;
     if (cart.items.length === 0) return;
+    if (
+      holdOpsPending ||
+      pendingMenuItemIdsRef.current.size > 0 ||
+      pendingHoldOpsRef.current > 0
+    ) {
+      setError(
+        "Espera a que termine el apartado de almuerzos antes de enviar el pedido.",
+      );
+      setTicketOpen(true);
+      return;
+    }
     if (
       !roundTarget &&
       cart.deliveryType === "MESA" &&
@@ -592,6 +670,30 @@ export function PosTerminal({
       setTicketOpen(true);
       return;
     }
+    const trimmedNotes = cart.notes.trim();
+    const tableLabel =
+      cart.deliveryType === "LLEVAR" ? null : cart.tableLabel.trim();
+    const fingerprint = JSON.stringify({
+      isRound: Boolean(roundTarget),
+      orderId: roundTarget?.id ?? null,
+      items: cart.items,
+      notes: trimmedNotes,
+      deliveryType: cart.deliveryType,
+      tableLabel,
+      cartId: cart.cartId,
+    });
+    if (
+      !submitRequestRef.current ||
+      submitRequestRef.current.fingerprint !== fingerprint
+    ) {
+      submitRequestRef.current = {
+        fingerprint,
+        key: newClientRequestId(),
+      };
+    }
+    const clientRequestId = submitRequestRef.current.key;
+
+    submittingRef.current = true;
     setBusy(true);
     setError(null);
     setToastLeaving(false);
@@ -601,12 +703,14 @@ export function PosTerminal({
           roundTarget.id,
           cart.items,
           cart.cartId,
+          clientRequestId,
         );
         if (!result.ok) {
           setError(result.error);
           setTicketOpen(true);
           return;
         }
+        submitRequestRef.current = null;
         const ticket = String(
           roundTarget.daySeq ?? roundTarget.seq ?? 0,
         ).padStart(3, "0");
@@ -627,19 +731,20 @@ export function PosTerminal({
         }
         onRoundCompleted?.();
       } else {
-        const trimmedName = cart.customerName.trim();
         const result = await createPosOrder(
           cart.items,
-          trimmedName === "" ? undefined : trimmedName,
+          trimmedNotes === "" ? undefined : trimmedNotes,
           cart.deliveryType,
-          cart.deliveryType === "LLEVAR" ? null : cart.tableLabel.trim(),
+          tableLabel,
           cart.cartId,
+          clientRequestId,
         );
         if (!result.ok) {
           setError(result.error);
           setTicketOpen(true);
           return;
         }
+        submitRequestRef.current = null;
         const ticket = String(result.daySeq ?? result.seq ?? 0).padStart(
           3,
           "0",
@@ -669,21 +774,41 @@ export function PosTerminal({
       );
       setTicketOpen(true);
     } finally {
+      submittingRef.current = false;
       setBusy(false);
     }
   }
 
   async function handleClear() {
-    if (!window.confirm("¿Limpiar todo el pedido en curso?")) return;
-    try {
-      await syncLunchHolds(cart.cartId, []);
-    } catch {
-      // Al vaciar el carrito los apartados también vencen solos por TTL.
+    if (
+      busy ||
+      submittingRef.current ||
+      holdOpsPending ||
+      pendingMenuItemIdsRef.current.size > 0 ||
+      pendingHoldOpsRef.current > 0
+    ) {
+      return;
     }
-    cart.clear();
-    resetProductBuilder();
+    if (!window.confirm("¿Limpiar todo el pedido en curso?")) return;
     setError(null);
-    setTicketOpen(false);
+    try {
+      await queueHoldOp(null, async () => {
+        try {
+          await syncLunchHolds(cart.cartId, []);
+        } catch {
+          // Al vaciar el carrito los apartados también vencen solos por TTL.
+        }
+        submitRequestRef.current = null;
+        cart.clear();
+        resetProductBuilder();
+        setTicketOpen(false);
+      });
+    } catch {
+      submitRequestRef.current = null;
+      cart.clear();
+      resetProductBuilder();
+      setTicketOpen(false);
+    }
     router.refresh();
   }
 
@@ -988,29 +1113,36 @@ export function PosTerminal({
             const stock = lunchStockOf(menuItem);
             const block = lunchBlock(menuItem);
             const blocked = block !== null;
+            const pending = pendingMenuItemIds.has(menuItem.id);
             return (
               <button
                 key={menuItem.id}
                 type="button"
-                disabled={blocked}
+                disabled={blocked || pending || busy || holdOpsPending}
                 title={
-                  block === "sin-cantidad"
-                    ? `${menuItem.name} — no disponible: sin cantidad programada para hoy.`
-                    : block === "agotado"
-                      ? `${menuItem.name} — agotado.`
-                      : block === "todo-apartado"
-                        ? `${menuItem.name} — lo que queda ya está en tu ticket.`
-                        : `Agregar ${menuItem.name}`
+                  pending
+                    ? `${menuItem.name} — apartando unidad…`
+                    : block === "sin-cantidad"
+                      ? `${menuItem.name} — no disponible: sin cantidad programada para hoy.`
+                      : block === "agotado"
+                        ? `${menuItem.name} — agotado.`
+                        : block === "todo-apartado"
+                          ? `${menuItem.name} — lo que queda ya está en tu ticket.`
+                          : `Agregar ${menuItem.name}`
                 }
                 onClick={() => void tapMenuDayItem(menuItem)}
                 className={`flex h-11 shrink-0 items-center gap-2 rounded-xl border px-3 text-sm font-bold transition-colors ${
-                  blocked
+                  blocked || pending
                     ? "cursor-not-allowed border-slate-700 bg-slate-800/40 text-slate-400 opacity-60"
                     : "border-amber-500/50 bg-amber-500/10 text-amber-100 active:scale-95 hover:border-amber-400 hover:bg-amber-500/20"
                 }`}
               >
                 <span className="whitespace-nowrap">{menuItem.name}</span>
-                {blocked ? (
+                {pending ? (
+                  <span className="text-[10px] font-black uppercase tracking-wide text-amber-300">
+                    Apartando…
+                  </span>
+                ) : blocked ? (
                   <span className="text-[10px] font-black uppercase tracking-wide text-slate-400">
                     {block === "sin-cantidad"
                       ? "No disponible"
@@ -1541,9 +1673,9 @@ export function PosTerminal({
                 <span className="block truncate text-xs font-semibold text-slate-300">
                   {roundTarget
                     ? `Ronda #${roundTicket} · ${orderModeLabel(roundTarget.orderType)}`
-                    : `${deliveryLabel} · ${
+                      : `${deliveryLabel} · ${
                         cart.deliveryType === "LLEVAR"
-                          ? cart.customerName.trim() || "Pedido en curso"
+                          ? cart.notes.trim() || "Pedido en curso"
                           : cart.tableLabel.trim() || "Mesa por indicar"
                       }`}
                 </span>
@@ -1557,7 +1689,7 @@ export function PosTerminal({
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || holdOpsPending}
               onClick={submit}
               className={`min-h-14 shrink-0 rounded-xl px-4 text-sm font-black text-white shadow transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                 roundTarget
@@ -1565,7 +1697,13 @@ export function PosTerminal({
                   : "bg-emerald-600 hover:bg-emerald-700"
               }`}
             >
-              {busy ? "Enviando…" : roundTarget ? "Agregar ronda" : "Enviar"}
+              {busy
+                ? "Enviando…"
+                : holdOpsPending
+                  ? "Guardando…"
+                  : roundTarget
+                    ? "Agregar ronda"
+                    : "Enviar"}
             </button>
           </div>
         </div>
@@ -1606,95 +1744,90 @@ export function PosTerminal({
             </DialogClose>
           </div>
 
-          <div className="scroll-touch min-h-0 flex-1 space-y-2 overflow-y-auto px-4 py-3">
+          <div className="scroll-touch min-h-0 flex-1 space-y-1.5 overflow-y-auto px-4 py-2">
             {cart.items.map((item) => {
               const unitWithExtras = cartItemUnitTotal(item);
               const itemTitle =
                 item.kind === "DRINK" ? item.flavor.name : item.name;
+              const itemHoldPending =
+                isLunchItem(item) &&
+                pendingMenuItemIds.has(item.menuItemId);
               return (
                 <div
                   key={item.id}
-                  className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5"
+                  className="flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2 py-1.5"
                 >
-                  <div className="flex items-start gap-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="break-words text-sm font-bold leading-tight text-white">
-                        {itemTitle}
-                      </p>
-                      {item.kind === "DRINK" ? (
-                        <>
-                          <p className="mt-0.5 text-xs text-slate-400">
-                            {item.size.name} · {item.bobaType.name}
+                  <div className="min-w-0 flex-1">
+                    <p className="break-words text-[13px] font-bold leading-tight text-white">
+                      {itemTitle}
+                    </p>
+                    {item.kind === "DRINK" ? (
+                      <>
+                        <p className="mt-0.5 text-[11px] leading-tight text-slate-400">
+                          {item.size.name} · {item.bobaType.name}
+                        </p>
+                        {item.toppings.length > 0 && (
+                          <p className="mt-0.5 break-words text-[11px] leading-tight text-slate-400">
+                            + {item.toppings.map((t) => t.name).join(", ")}
                           </p>
-                          {item.toppings.length > 0 && (
-                            <p className="mt-0.5 break-words text-xs text-slate-400">
-                              + {item.toppings.map((t) => t.name).join(", ")}
-                            </p>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          {item.optionName && (
-                            <p className="mt-0.5 text-xs text-slate-400">
-                              {item.optionName}
-                            </p>
-                          )}
-                          {item.detail && (
-                            <p className="mt-0.5 break-words text-xs text-emerald-300">
-                              Detalle: {item.detail}
-                            </p>
-                          )}
-                        </>
-                      )}
-                    </div>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        {item.optionName && (
+                          <p className="mt-0.5 text-[11px] leading-tight text-slate-400">
+                            {item.optionName}
+                          </p>
+                        )}
+                        {item.detail && (
+                          <p className="mt-0.5 break-words text-[11px] leading-tight text-emerald-300">
+                            Detalle: {item.detail}
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
                     <button
                       type="button"
-                      disabled={busy}
-                      aria-label={`Quitar ${itemTitle}`}
-                      onClick={() => void removeCartItem(item)}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-300 disabled:opacity-40"
+                      disabled={busy || itemHoldPending}
+                      aria-label={`Quitar una unidad de ${itemTitle}`}
+                      onClick={() => changeItemQuantity(item, item.quantity - 1)}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-700 text-base font-bold text-white disabled:opacity-40"
                     >
-                      <X className="h-4 w-4" />
+                      −
                     </button>
-                  </div>
-                  <div className="mt-2 flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Quitar una unidad de ${itemTitle}`}
-                        onClick={() =>
-                          void changeItemQuantity(item, item.quantity - 1)
-                        }
-                        className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-lg font-bold text-white disabled:opacity-40"
-                      >
-                        −
-                      </button>
-                      <span className="w-8 text-center text-sm font-black text-white">
-                        {item.quantity}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        aria-label={`Agregar una unidad de ${itemTitle}`}
-                        onClick={() =>
-                          void changeItemQuantity(item, item.quantity + 1)
-                        }
-                        className="flex h-11 w-11 items-center justify-center rounded-lg bg-slate-700 text-lg font-bold text-white disabled:opacity-40"
-                      >
-                        +
-                      </button>
-                    </div>
-                    <span className="font-mono text-sm font-black text-white">
+                    <span className="w-5 text-center text-xs font-black text-white">
+                      {item.quantity}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy || itemHoldPending}
+                      aria-label={`Agregar una unidad de ${itemTitle}`}
+                      onClick={() => changeItemQuantity(item, item.quantity + 1)}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-700 text-base font-bold text-white disabled:opacity-40"
+                    >
+                      +
+                    </button>
+                    <span className="w-12 text-right font-mono text-xs font-black text-white">
                       {formatPrice(unitWithExtras * item.quantity)}
                     </span>
+                    <button
+                      type="button"
+                      disabled={busy || itemHoldPending}
+                      aria-label={`Quitar ${itemTitle}`}
+                      onClick={() => removeCartItem(item)}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-red-500/30 bg-red-500/10 text-red-300 disabled:opacity-40"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               );
             })}
           </div>
 
-          <div className="pb-safe shrink-0 space-y-2 border-t border-slate-800 bg-slate-950 px-4 pt-3">
+          <div className="pb-safe shrink-0 space-y-2 border-t border-slate-800 bg-slate-950 px-4 pt-2">
             {roundTarget ? (
               <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-200">
                 Se agregarán como ronda al pedido #{roundTicket} ·{" "}
@@ -1708,41 +1841,30 @@ export function PosTerminal({
                     {deliveryLabel}
                   </span>
                 </p>
-                <div
-                  className={
-                    cart.deliveryType === "MESA" ? "grid grid-cols-2 gap-2" : ""
-                  }
-                >
+                <div className="space-y-2">
                   {cart.deliveryType === "MESA" && (
-                    <>
-                      <input
-                        type="text"
-                        list="mesero-tables"
-                        value={cart.tableLabel}
-                        onChange={(e) => cart.setTableLabel(e.target.value)}
-                        placeholder="Mesa *"
-                        aria-label="Mesa"
-                        autoComplete="off"
-                        className={`h-11 w-full rounded-lg border bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
-                          needsTable
-                            ? "border-amber-400/70 animate-name-glow"
-                            : "border-slate-700 focus:border-primary"
-                        }`}
-                      />
-                      <datalist id="mesero-tables">
-                        {TABLE_OPTIONS.map((table) => (
-                          <option key={table} value={table} />
-                        ))}
-                      </datalist>
-                    </>
+                    <input
+                      type="text"
+                      value={cart.tableLabel}
+                      onChange={(e) => cart.setTableLabel(e.target.value)}
+                      placeholder="Mesa *"
+                      aria-label="Mesa"
+                      autoComplete="off"
+                      className={`h-10 w-full rounded-lg border bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                        needsTable
+                          ? "border-amber-400/70 animate-name-glow"
+                          : "border-slate-700 focus:border-primary"
+                      }`}
+                    />
                   )}
                   <input
                     type="text"
-                    value={cart.customerName}
-                    onChange={(e) => cart.setCustomerName(e.target.value)}
-                    placeholder="Cliente (opcional)"
-                    aria-label="Cliente"
-                    className="h-11 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:border-primary focus:outline-none"
+                    value={cart.notes}
+                    onChange={(e) => cart.setNotes(e.target.value)}
+                    placeholder="Indicaciones"
+                    aria-label="Indicaciones"
+                    autoComplete="off"
+                    className="h-10 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 text-sm text-white placeholder:text-slate-500 focus:border-primary focus:outline-none"
                   />
                 </div>
               </>
@@ -1769,15 +1891,15 @@ export function PosTerminal({
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={busy}
-                onClick={handleClear}
+                disabled={busy || holdOpsPending}
+                onClick={() => void handleClear()}
                 className="h-12 shrink-0 rounded-xl border border-red-500/40 bg-red-500/10 px-3 text-sm font-bold text-red-300 disabled:opacity-40"
               >
                 Limpiar
               </button>
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || holdOpsPending}
                 onClick={submit}
                 className={`h-12 flex-1 rounded-xl px-4 text-sm font-black text-white shadow transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
                   roundTarget
@@ -1787,9 +1909,11 @@ export function PosTerminal({
               >
                 {busy
                   ? "Enviando…"
-                  : roundTarget
-                    ? "Agregar ronda"
-                    : "Enviar a Caja"}
+                  : holdOpsPending
+                    ? "Guardando apartados…"
+                    : roundTarget
+                      ? "Agregar ronda"
+                      : "Enviar a Caja"}
               </button>
             </div>
           </div>

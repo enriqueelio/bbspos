@@ -13,6 +13,7 @@ import {
 } from "@bbspos/types";
 import {
   CART_ID_STORAGE_KEY,
+  cartIdStorageKey,
   mirrorCartIdCookie,
 } from "@/lib/cart-id";
 
@@ -40,7 +41,7 @@ export interface AddPosMenuItemInput {
 
 export interface PosCartSnapshot {
   items: CartItem[];
-  customerName: string;
+  notes: string;
   tableLabel: string;
   deliveryType: PosDeliveryType;
   recovered: boolean;
@@ -48,7 +49,7 @@ export interface PosCartSnapshot {
 
 interface StoredCartFields {
   items: CartItem[];
-  customerName: string;
+  notes: string;
   tableLabel: string;
   deliveryType: PosDeliveryType;
 }
@@ -66,7 +67,7 @@ const STORAGE_KEY = "bbspos-pos-cart";
 const STORAGE_VERSION = 1;
 const EMPTY_FIELDS: StoredCartFields = {
   items: [],
-  customerName: "",
+  notes: "",
   tableLabel: "",
   deliveryType: "MESA",
 };
@@ -92,37 +93,41 @@ function newCartId() {
   return `cart-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-let memoryCartId = "";
+const memoryCartIds = new Map<string, string>();
+let activeCartId = "";
 
-function loadCartId(): string {
-  if (typeof window === "undefined") return "";
+function loadCartId(ownerId: string): string {
+  if (typeof window === "undefined" || !ownerId) return "";
+  const ownKey = cartIdStorageKey(ownerId);
   try {
-    const saved = window.localStorage.getItem(CART_ID_STORAGE_KEY);
+    const saved = window.localStorage.getItem(ownKey);
     if (saved) {
-      mirrorCartIdCookie(saved);
+      mirrorCartIdCookie(saved, ownerId);
       return saved;
     }
-    const fresh = newCartId();
-    window.localStorage.setItem(CART_ID_STORAGE_KEY, fresh);
-    mirrorCartIdCookie(fresh);
-    return fresh;
+    const legacy = window.localStorage.getItem(CART_ID_STORAGE_KEY);
+    const cartId = legacy || newCartId();
+    window.localStorage.setItem(ownKey, cartId);
+    if (legacy) window.localStorage.removeItem(CART_ID_STORAGE_KEY);
+    mirrorCartIdCookie(cartId, ownerId);
+    return cartId;
   } catch {
-    if (!memoryCartId) {
-      memoryCartId = newCartId();
-      mirrorCartIdCookie(memoryCartId);
+    let cartId = memoryCartIds.get(ownerId);
+    if (!cartId) {
+      cartId = newCartId();
+      memoryCartIds.set(ownerId, cartId);
     }
-    return memoryCartId;
+    mirrorCartIdCookie(cartId, ownerId);
+    return cartId;
   }
 }
-
-const cartId = loadCartId();
 
 /** El carrito vivo leído del módulo, para efectos que corren antes de que
  *  `usePosCart` termine de hidratar. */
 export function getPosState(): PosCartSnapshot {
   return {
     items: snapshot.items,
-    customerName: snapshot.customerName,
+    notes: snapshot.notes,
     tableLabel: snapshot.tableLabel,
     deliveryType: snapshot.deliveryType,
     recovered: snapshot.recovered,
@@ -343,8 +348,12 @@ function parseStoredFields(
 
   return {
     items,
-    customerName:
-      typeof data.customerName === "string" ? data.customerName : "",
+    notes:
+      typeof data.notes === "string"
+        ? data.notes
+        : typeof data.customerName === "string"
+          ? data.customerName
+          : "",
     tableLabel: typeof data.tableLabel === "string" ? data.tableLabel : "",
     deliveryType: data.deliveryType === "LLEVAR" ? "LLEVAR" : "MESA",
   };
@@ -387,7 +396,7 @@ function writeStoredState(ownerId: string, fields: StoredCartFields): boolean {
   const key = storedKey(ownerId);
   const hasData =
     fields.items.length > 0 ||
-    fields.customerName.length > 0 ||
+    fields.notes.length > 0 ||
     fields.tableLabel.length > 0 ||
     fields.deliveryType !== "MESA";
 
@@ -420,7 +429,7 @@ function removeStoredKey(key: string) {
 function currentFields(): StoredCartFields {
   return {
     items: snapshot.items,
-    customerName: snapshot.customerName,
+    notes: snapshot.notes,
     tableLabel: snapshot.tableLabel,
     deliveryType: snapshot.deliveryType,
   };
@@ -447,6 +456,7 @@ function bindOwner(ownerId: string) {
 
   activeOwnerId = ownerId;
   hydratedOwnerId = ownerId;
+  activeCartId = loadCartId(ownerId);
 
   const loaded = readStoredState(ownerId);
   const { migratedLegacy, ...fields } = loaded;
@@ -541,9 +551,9 @@ function removePosItem(id: string) {
   setSnapshot({ ...snapshot, items });
 }
 
-function setPosCustomerName(name: string) {
+function setPosNotes(notes: string) {
   if (!activeOwnerId) return;
-  setSnapshot({ ...snapshot, customerName: name });
+  setSnapshot({ ...snapshot, notes });
 }
 
 function setPosTableLabel(label: string) {
@@ -597,17 +607,17 @@ export function usePosCart(ownerId: string) {
 
   return {
     items: state.items,
-    customerName: state.customerName,
+    notes: state.notes,
     tableLabel: state.tableLabel,
     deliveryType: state.deliveryType,
     recovered: state.recovered,
-    cartId,
+    cartId: state.ownerId === ownerId ? activeCartId : "",
     dismissRecovered,
     addItem: addPosItem,
     addMenuItem: addPosMenuItem,
     updateQuantity: updatePosQuantity,
     removeItem: removePosItem,
-    setCustomerName: setPosCustomerName,
+    setNotes: setPosNotes,
     setTableLabel: setPosTableLabel,
     setDeliveryType: setPosDeliveryType,
     clear: clearPosCart,

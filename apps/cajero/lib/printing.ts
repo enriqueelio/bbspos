@@ -1,15 +1,21 @@
 import { spawn } from "child_process";
 import {
+  getComandaStationMap,
   getPrinterSettings,
-  prisma,
+  groupComandaItemsByStation,
+  hasSharedComandaStations,
   printVirtualPng,
   type PrintJobMeta,
   type PrinterSettings,
 } from "@bbspos/db";
 import {
+  BUSINESS_TIME_ZONE,
   type CashCloseRecord,
   type CashierDailyData,
+  formatBs,
+  formatCashDifference,
   formatDurationMinutes,
+  formatLocalTime,
   KitchenStation,
   PaymentMethodLabel,
 } from "@bbspos/types";
@@ -433,6 +439,7 @@ export function formatComanda(
       new Date(order.createdAt).toLocaleString("es-BO", {
         dateStyle: "short",
         timeStyle: "short",
+        timeZone: BUSINESS_TIME_ZONE,
       }),
     ),
   );
@@ -441,11 +448,7 @@ export function formatComanda(
     lines.push(row("Tipo:", order.deliveryType));
   }
   if (order.scheduledFor) {
-    const d = new Date(order.scheduledFor);
-    const hh = `${String(d.getHours()).padStart(2, "0")}:${String(
-      d.getMinutes(),
-    ).padStart(2, "0")}`;
-    lines.push(row("Reserva:", hh));
+    lines.push(row("Reserva:", formatLocalTime(order.scheduledFor)));
     if ((order.reserveLeadMin ?? 0) > 0) {
       lines.push(row("Avisar:", `${order.reserveLeadMin} min antes`));
     }
@@ -516,32 +519,9 @@ export async function printComandas(
   job: PrintJobMeta,
   openDrawer = false,
 ): Promise<number> {
-  const categories = await prisma.category.findMany({
-    select: { key: true, station: true },
-  });
-  const stationByCategory = new Map<string, KitchenStation>(
-    categories.map((c) => [
-      c.key,
-      c.station === KitchenStation.CAFETERIA
-        ? KitchenStation.CAFETERIA
-        : KitchenStation.COCINA,
-    ]),
-  );
-
-  const grouped: Record<KitchenStation, ComandaItem[]> = {
-    COCINA: [],
-    CAFETERIA: [],
-  };
-  for (const item of order.items) {
-    const station = item.menuItemName
-      ? (stationByCategory.get(item.menuItemCategory ?? "") ?? KitchenStation.COCINA)
-      : KitchenStation.CAFETERIA;
-    grouped[station].push(item);
-  }
-
-  const sharedStations =
-    grouped[KitchenStation.COCINA].length > 0 &&
-    grouped[KitchenStation.CAFETERIA].length > 0;
+  const stationByCategory = await getComandaStationMap();
+  const grouped = groupComandaItemsByStation(order.items, stationByCategory);
+  const sharedStations = hasSharedComandaStations(grouped);
   let printed = 0;
   for (const station of [KitchenStation.COCINA, KitchenStation.CAFETERIA]) {
     const items = grouped[station];
@@ -564,7 +544,7 @@ export async function printComandas(
 }
 
 function money(n: number): string {
-  return `Bs ${n}`;
+  return formatBs(n);
 }
 
 /** Formatea el reporte del día del cajero como texto para impresora de tickets. */
@@ -622,8 +602,7 @@ export function formatReportText(
 }
 
 function diffLabel(diff: number): string {
-  if (diff < 0) return `Faltante: ${money(Math.abs(diff))}`;
-  return "Sin faltante";
+  return formatCashDifference(diff);
 }
 
 /** Formatea el ticket resumen de un cierre de caja para impresora térmica. */
@@ -635,19 +614,11 @@ export function formatCashCloseText(record: CashCloseRecord): string {
   lines.push(centered("CIERRE DE CAJA"));
   lines.push(repeat("=", WIDTH));
 
-  const closed = new Date(record.closedAt);
-  const localTime = `${String(closed.getHours()).padStart(2, "0")}:${String(
-    closed.getMinutes(),
-  ).padStart(2, "0")}`;
   lines.push(row("Fecha:", record.date));
-  lines.push(row("Hora:", localTime));
+  lines.push(row("Hora:", formatLocalTime(record.closedAt)));
   lines.push(row("Cajero:", truncate(record.userName, WIDTH - 8)));
   if (record.reopenedAt) {
-    const reopened = new Date(record.reopenedAt);
-    const reopenedTime = `${String(reopened.getHours()).padStart(2, "0")}:${String(
-      reopened.getMinutes(),
-    ).padStart(2, "0")}`;
-    lines.push(row("Reabierto:", reopenedTime));
+    lines.push(row("Reabierto:", formatLocalTime(record.reopenedAt)));
     if (record.reopenedByName) {
       lines.push(row("Por:", truncate(record.reopenedByName, WIDTH - 5)));
     }
@@ -673,13 +644,15 @@ export function formatCashCloseText(record: CashCloseRecord): string {
     for (const m of record.movements) {
       const label =
         m.source === "AUTO_CLOSE"
-          ? "Excedente auto"
-          : `${m.type === "INGRESO" ? "+" : "-"} ${truncate(m.concept, 18)}`;
+          ? "+ Excedente auto"
+          : m.source === "AUTO_CLOSE_REVERSAL"
+            ? "- Reversion excedente"
+            : `${m.type === "INGRESO" ? "+" : "-"} ${truncate(m.concept, 18)}`;
       lines.push(pricedRow(label, m.amount));
     }
   }
-  lines.push(pricedRow("(+) Ingresos manuales", record.cashIncome));
-  lines.push(pricedRow("(-) Egresos manuales", record.cashExpense));
+  lines.push(pricedRow("(+) Ingresos de caja", record.cashIncome));
+  lines.push(pricedRow("(-) Egresos de caja", record.cashExpense));
 
   lines.push(repeat("-", WIDTH));
   lines.push(centered("CONTRASTE DEL SISTEMA"));

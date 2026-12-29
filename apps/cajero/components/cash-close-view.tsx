@@ -27,7 +27,12 @@ import {
   cn,
 } from "@bbspos/ui";
 import {
-  formatPrice,
+  cashDifference,
+  formatBs,
+  formatCashDifference,
+  formatLocalTime,
+  fromCents,
+  toCents,
   type CashCloseRecord,
   type CashCloseStats,
   type CashMovementRecord,
@@ -42,20 +47,21 @@ import {
 } from "@/app/actions/cash-close";
 
 function DiffBadge({ diff }: { diff: number }) {
-  if (diff < 0) {
-    return (
-      <Badge className="bg-red-700 text-white">
-        Faltante {formatPrice(Math.abs(diff))}
-      </Badge>
-    );
-  }
-  return <Badge className="bg-emerald-700 text-white">Sin faltante</Badge>;
-}
-
-// Formatea "X Bs": sin decimales cuando es entero y con 2 decimales cuando
-// intervienen monedas de 0,50 Bs (p. ej. 1.50 Bs).
-function fmtBs(n: number): string {
-  return Number.isInteger(n) ? `${n} Bs` : `${n.toFixed(2)} Bs`;
+  const label = formatCashDifference(diff);
+  const kind = cashDifference(diff, 0).kind;
+  return (
+    <Badge
+      className={
+        kind === "FALTANTE"
+          ? "bg-red-700 text-white"
+          : kind === "SOBRANTE"
+            ? "bg-amber-600 text-white"
+            : "bg-emerald-700 text-white"
+      }
+    >
+      {label}
+    </Badge>
+  );
 }
 
 interface Denomination {
@@ -89,11 +95,13 @@ export function CashCloseView({
   stats,
   closes,
   movements,
+  voidedMovements,
   canClose,
 }: {
   stats: CashCloseStats;
   closes: CashCloseRecord[];
   movements: CashMovementRecord[];
+  voidedMovements: CashMovementRecord[];
   canClose: boolean;
 }) {
   const router = useRouter();
@@ -107,6 +115,7 @@ export function CashCloseView({
     ok: boolean;
     text: string;
   } | null>(null);
+  const [printWarning, setPrintWarning] = useState<string | null>(null);
   const [reopenReason, setReopenReason] = useState("");
   const [reopenPending, startReopenTransition] = useTransition();
   const [movementType, setMovementType] =
@@ -125,11 +134,11 @@ export function CashCloseView({
     inputRefs.current[0]?.focus();
   }, []);
 
-  const countedCash = DENOMINACIONES.reduce(
-    (sum, d) => sum + d.valor * (conteo[d.valor] ?? 0),
+  const countedCents = DENOMINACIONES.reduce(
+    (sum, d) => sum + toCents(d.valor) * (conteo[d.valor] ?? 0),
     0,
   );
-  const diffCash = countedCash - stats.expectedCash;
+  const countedCash = fromCents(countedCents);
   const latestClose = closes[0] ?? null;
   // Un cierre está "vigente" solo si es el más reciente y no fue reabierto.
   // Si el último cierre fue reabierto, el día queda abierto para volver a cerrar.
@@ -137,6 +146,60 @@ export function CashCloseView({
     latestClose && !latestClose.reopenedAt ? latestClose : null;
   const alreadyClosed = activeClose !== null;
   const canConfirm = canClose && !alreadyClosed;
+  const liveDiff = cashDifference(countedCash, stats.expectedCash);
+  const snapshotCounts: Record<number, number> = activeClose
+    ? Object.fromEntries(
+        activeClose.denominations.map((d) => [d.value, d.count]),
+      )
+    : conteo;
+  // Mientras el cierre está vigente, el resumen muestra las cifras guardadas
+  // (snapshot) y no se recalcula con movimientos o ventas posteriores.
+  const display = activeClose
+    ? {
+        date: activeClose.date,
+        countedCash: activeClose.countedCash,
+        expectedCash: activeClose.expectedCash,
+        systemCash: fromCents(
+          toCents(activeClose.expectedCash) -
+            toCents(activeClose.autoSurplus) -
+            toCents(activeClose.rechargeCash) -
+            toCents(activeClose.cashIncome) +
+            toCents(activeClose.cashExpense),
+        ),
+        systemQr: activeClose.systemQr,
+        systemCard: activeClose.systemCard,
+        pensionSales: activeClose.pensionSales,
+        rechargeCash: activeClose.rechargeCash,
+        rechargeQr: activeClose.rechargeQr,
+        cashIncome: activeClose.cashIncome,
+        cashExpense: activeClose.cashExpense,
+        autoSurplus: activeClose.autoSurplus,
+        diffCash: activeClose.diffCash,
+      }
+    : {
+        date: stats.date,
+        countedCash,
+        expectedCash: stats.expectedCash,
+        systemCash: stats.systemCash,
+        systemQr: stats.systemQr,
+        systemCard: stats.systemCard,
+        pensionSales: stats.pensionSales,
+        rechargeCash: stats.rechargeCash,
+        rechargeQr: stats.rechargeQr,
+        cashIncome: stats.cashIncome,
+        cashExpense: stats.cashExpense,
+        autoSurplus: 0,
+        diffCash: liveDiff.amount,
+      };
+  const hasLaterActivity = activeClose
+    ? toCents(stats.expectedCash) !== toCents(activeClose.expectedCash) ||
+      toCents(stats.systemQr) !== toCents(activeClose.systemQr) ||
+      toCents(stats.systemCard) !== toCents(activeClose.systemCard) ||
+      toCents(stats.pensionSales) !== toCents(activeClose.pensionSales) ||
+      toCents(stats.cashIncome) - toCents(activeClose.autoSurplus) !==
+        toCents(activeClose.cashIncome) ||
+      toCents(stats.cashExpense) !== toCents(activeClose.cashExpense)
+    : false;
 
   function onKeyDown(
     e: React.KeyboardEvent<HTMLInputElement>,
@@ -174,17 +237,18 @@ export function CashCloseView({
           concept,
           amount,
         });
+        if (!res.ok) {
+          setMovementResult({ ok: false, text: res.error });
+          return;
+        }
         setMovementResult({ ok: true, text: res.message });
         setMovementConcept("");
         setMovementAmount("");
         router.refresh();
-      } catch (err) {
+      } catch {
         setMovementResult({
           ok: false,
-          text:
-            err instanceof Error
-              ? err.message
-              : "No se pudo registrar el movimiento.",
+          text: "No se pudo registrar el movimiento. Intenta nuevamente.",
         });
       }
     });
@@ -196,15 +260,16 @@ export function CashCloseView({
     startMovementTransition(async () => {
       try {
         const res = await voidCashMovement(id);
+        if (!res.ok) {
+          setMovementResult({ ok: false, text: res.error });
+          return;
+        }
         setMovementResult({ ok: true, text: res.message });
         router.refresh();
-      } catch (err) {
+      } catch {
         setMovementResult({
           ok: false,
-          text:
-            err instanceof Error
-              ? err.message
-              : "No se pudo anular el movimiento.",
+          text: "No se pudo anular el movimiento. Intenta nuevamente.",
         });
       } finally {
         setVoidingId(null);
@@ -214,26 +279,48 @@ export function CashCloseView({
 
   function onConfirm() {
     setResult(null);
+    setPrintWarning(null);
     startTransition(async () => {
+      const denominations = DENOMINACIONES.map((d) => ({
+        value: d.valor,
+        count: conteo[d.valor] ?? 0,
+      }));
+      let res;
       try {
-        const denominations = DENOMINACIONES.map((d) => ({
-          value: d.valor,
-          count: conteo[d.valor] ?? 0,
-        }));
-        const res = await confirmCashClose({
+        res = await confirmCashClose({
           denominations,
           notes: notes.trim() || undefined,
         });
-        setResult({ ok: true, text: res.message });
-        router.refresh();
-        if (printClose) {
-          await printCashClose(res.id);
-        }
-      } catch (e) {
+      } catch {
         setResult({
           ok: false,
-          text: e instanceof Error ? e.message : "No se pudo guardar el cierre.",
+          text: "No se pudo guardar el cierre. Intenta nuevamente.",
         });
+        return;
+      }
+      if (!res.ok) {
+        setResult({ ok: false, text: res.error });
+        return;
+      }
+      setResult({ ok: true, text: res.message });
+      router.refresh();
+      if (!printClose) return;
+
+      let printMessage: string | null = null;
+      try {
+        const printRes = await printCashClose(res.data.id);
+        if (!printRes.ok) printMessage = printRes.error;
+      } catch {
+        printMessage =
+          "No se pudo imprimir el ticket. Verifica la impresora e inténtalo de nuevo.";
+      }
+      if (printMessage) {
+        const detail = printMessage
+          .replace(/^No se pudo imprimir el ticket\.?\s*/i, "")
+          .trim();
+        setPrintWarning(
+          `Cierre guardado; no se pudo imprimir el ticket.${detail ? ` ${detail}` : ""} Puedes reimprimirlo desde “Mis cierres de hoy”.`,
+        );
       }
     });
   }
@@ -241,20 +328,26 @@ export function CashCloseView({
   function onReopen() {
     if (!activeClose) return;
     setResult(null);
+    setPrintWarning(null);
     startReopenTransition(async () => {
       try {
         const res = await reopenCashClose({
           closeId: activeClose.id,
           reason: reopenReason,
         });
-        setResult({ ok: true, text: res.message });
+        if (!res.ok) {
+          setResult({ ok: false, text: res.error });
+          return;
+        }
+        setConteo({});
+        setNotes("");
         setReopenReason("");
+        setResult({ ok: true, text: res.message });
         router.refresh();
-      } catch (e) {
+      } catch {
         setResult({
           ok: false,
-          text:
-            e instanceof Error ? e.message : "No se pudo reabrir el cierre.",
+          text: "No se pudo reabrir el cierre. Intenta nuevamente.",
         });
       }
     });
@@ -263,11 +356,16 @@ export function CashCloseView({
   async function onReprint(id: string) {
     setBusyPrintId(id);
     try {
-      await printCashClose(id);
-    } catch (e) {
+      const res = await printCashClose(id);
+      if (!res.ok) {
+        setResult({ ok: false, text: res.error });
+        return;
+      }
+      setResult({ ok: true, text: res.message });
+    } catch {
       setResult({
         ok: false,
-        text: e instanceof Error ? e.message : "No se pudo imprimir.",
+        text: "No se pudo imprimir. Intenta nuevamente.",
       });
     } finally {
       setBusyPrintId(null);
@@ -283,14 +381,22 @@ export function CashCloseView({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
                 Ya registraste tu cierre de hoy a las{" "}
-                {new Date(activeClose.closedAt).toLocaleTimeString("es-BO", {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-                . Si hiciste ventas o movimientos después, reabre el día y vuelve
-                a cerrar con todas las ventas.
+                {formatLocalTime(activeClose.closedAt)}. Si hiciste ventas o
+                movimientos después, reabre el día y vuelve a cerrar con todas
+                las ventas.
               </span>
             </div>
+            {hasLaterActivity && (
+              <div className="flex items-start gap-2 rounded-md border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-100">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Hay ventas o cobros posteriores a este cierre. El resumen
+                  muestra el snapshot guardado; el sistema calcula ahora{" "}
+                  {formatBs(stats.expectedCash)} de efectivo esperado. Reabre el
+                  día para recalcular con todas las ventas.
+                </span>
+              </div>
+            )}
             {canClose && (
               <div className="flex flex-wrap items-end gap-2">
                 <label className="block flex-1">
@@ -328,11 +434,7 @@ export function CashCloseView({
           <CardContent className="flex items-start gap-2 px-4 py-3 text-sm text-amber-200">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>
-              Día reabierto a las{" "}
-              {new Date(latestClose.reopenedAt).toLocaleTimeString("es-BO", {
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
+              Día reabierto a las {formatLocalTime(latestClose.reopenedAt)}
               {latestClose.reopenedByName
                 ? ` por ${latestClose.reopenedByName}`
                 : ""}
@@ -351,7 +453,9 @@ export function CashCloseView({
             Mi arqueo de billetes y monedas (gaveta)
           </CardTitle>
           <p className="text-sm text-white">
-            Ingresa cuántos de cada denominación hay físicamente en la caja.
+            {alreadyClosed
+              ? "Arqueo guardado en el cierre vigente (solo lectura). Reábrelo para modificarlo."
+              : "Ingresa cuántos de cada denominación hay físicamente en la caja."}
           </p>
         </CardHeader>
         <CardContent>
@@ -372,7 +476,7 @@ export function CashCloseView({
               </thead>
               <tbody>
                 {DENOMINACIONES.map((d, i) => {
-                  const count = conteo[d.valor] ?? 0;
+                  const count = snapshotCounts[d.valor] ?? 0;
                   const activa = active === d.valor;
                   return (
                     <tr
@@ -397,6 +501,7 @@ export function CashCloseView({
                           inputMode="numeric"
                           min={0}
                           autoComplete="off"
+                          disabled={alreadyClosed || !canClose}
                           value={count === 0 ? "" : String(count)}
                           onChange={(e) => {
                             setResult(null);
@@ -420,7 +525,7 @@ export function CashCloseView({
                         />
                       </td>
                       <td className="px-4 py-1.5 text-right font-semibold tabular-nums">
-                        {fmtBs(d.valor * count)}
+                        {formatBs(fromCents(toCents(d.valor) * count))}
                       </td>
                     </tr>
                   );
@@ -433,16 +538,18 @@ export function CashCloseView({
                   </td>
                   <td></td>
                   <td className="px-4 py-3 text-right text-3xl font-black tabular-nums text-emerald-300">
-                    {fmtBs(countedCash)}
+                    {formatBs(display.countedCash)}
                   </td>
                 </tr>
               </tfoot>
             </table>
           </div>
-          <p className="mt-2 text-xs text-slate-400">
-            Tip: escribe la cantidad y pulsa ↓ o Enter para pasar a la siguiente
-            denominación.
-          </p>
+          {!alreadyClosed && canClose && (
+            <p className="mt-2 text-xs text-slate-400">
+              Tip: escribe la cantidad y pulsa ↓ o Enter para pasar a la
+              siguiente denominación.
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -458,6 +565,13 @@ export function CashCloseView({
           </p>
         </CardHeader>
         <CardContent className="space-y-3">
+          {!canClose && (
+            <p className="rounded-md border border-slate-700 bg-slate-900/60 px-3 py-2 text-sm text-slate-300">
+              Solo cajeros y administradores pueden registrar o anular
+              movimientos de caja. Esta sección es de solo lectura para tu rol.
+            </p>
+          )}
+          {canClose && (
           <form
             onSubmit={onRegisterMovement}
             className="grid gap-2 lg:grid-cols-[170px_minmax(0,1fr)_150px_auto] lg:items-end"
@@ -539,6 +653,7 @@ export function CashCloseView({
               {movementPending ? "Registrando…" : "Registrar"}
             </Button>
           </form>
+          )}
 
           {movementResult && (
             <p
@@ -559,8 +674,8 @@ export function CashCloseView({
                 Mis movimientos del día ({movements.length})
               </p>
               <p className="text-xs text-slate-400">
-                Ingresos {formatPrice(stats.cashIncome)} · Egresos{" "}
-                {formatPrice(stats.cashExpense)}
+                Ingresos {formatBs(display.cashIncome)} · Egresos{" "}
+                {formatBs(display.cashExpense)}
               </p>
             </div>
             <div className="mt-1 divide-y divide-slate-800 rounded-lg border border-slate-700">
@@ -594,12 +709,13 @@ export function CashCloseView({
                           Auto
                         </Badge>
                       )}
+                      {m.source === "AUTO_CLOSE_REVERSAL" && (
+                        <Badge className="border border-sky-500/40 bg-sky-500/10 text-sky-300">
+                          Reversión
+                        </Badge>
+                      )}
                       <span className="text-xs text-slate-400">
-                        {new Date(m.createdAt).toLocaleTimeString("es-BO", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        })}{" "}
-                        · {m.userName}
+                        {formatLocalTime(m.createdAt)} · {m.userName}
                       </span>
                       <span
                         className={cn(
@@ -608,35 +724,74 @@ export function CashCloseView({
                         )}
                       >
                         {isIncome ? "+" : "−"}
-                        {formatPrice(m.amount)}
+                        {formatBs(m.amount)}
                       </span>
-                      {m.source === "MANUAL" && !m.cashCloseId && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={movementPending || voidingId === m.id}
-                          onClick={() => onVoidMovement(m.id)}
-                          className="text-slate-400 hover:text-red-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                          {voidingId === m.id ? "Anulando…" : "Anular"}
-                        </Button>
-                      )}
+                      {canClose &&
+                        m.source === "MANUAL" &&
+                        !m.cashCloseId && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={movementPending || voidingId === m.id}
+                            onClick={() => onVoidMovement(m.id)}
+                            className="text-slate-400 hover:text-red-300"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            {voidingId === m.id ? "Anulando…" : "Anular"}
+                          </Button>
+                        )}
                     </div>
                   );
                 })
               )}
             </div>
           </div>
+
+          {voidedMovements.length > 0 && (
+            <details className="rounded-lg border border-slate-700">
+              <summary className="cursor-pointer px-3 py-2 text-sm font-semibold text-slate-300">
+                Movimientos anulados ({voidedMovements.length})
+              </summary>
+              <div className="divide-y divide-slate-800 border-t border-slate-700">
+                {voidedMovements.map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm text-slate-400"
+                  >
+                    <span className="rounded bg-slate-700/50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide line-through">
+                      {m.type}
+                    </span>
+                    <span className="line-through">{m.concept}</span>
+                    <span className="tabular-nums line-through">
+                      {formatBs(m.amount)}
+                    </span>
+                    <span className="w-full text-xs text-slate-500">
+                      Registrado {formatLocalTime(m.createdAt)}
+                      {m.voidedAt
+                        ? ` · Anulado ${formatLocalTime(m.voidedAt)} por ${
+                            m.voidedByName ?? "—"
+                          }`
+                        : " · Anulado"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader className="pb-2">
-          <CardTitle className="flex items-center gap-2 text-base">
+          <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <CheckCircle2 className="h-5 w-5 text-primary" />
-            Resumen y contraste del día ({stats.date})
+            Resumen y contraste del día ({display.date})
+            {alreadyClosed && (
+              <Badge className="border border-amber-500/40 bg-amber-500/10 text-amber-300">
+                Snapshot guardado
+              </Badge>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-2">
@@ -651,7 +806,7 @@ export function CashCloseView({
                     Esperado en gaveta (sistema)
                   </span>
                   <span className="tabular-nums font-semibold text-white">
-                    {formatPrice(stats.expectedCash)}
+                    {formatBs(display.expectedCash)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -659,7 +814,7 @@ export function CashCloseView({
                     Ventas efectivo
                   </span>
                   <span className="tabular-nums text-slate-300">
-                    {formatPrice(stats.systemCash)}
+                    {formatBs(display.systemCash)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -667,7 +822,7 @@ export function CashCloseView({
                     Recargas de pensionados (efectivo)
                   </span>
                   <span className="tabular-nums text-slate-300">
-                    {formatPrice(stats.rechargeCash)}
+                    {formatBs(display.rechargeCash)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -675,7 +830,7 @@ export function CashCloseView({
                     Ingresos de caja
                   </span>
                   <span className="tabular-nums text-emerald-300">
-                    +{formatPrice(stats.cashIncome)}
+                    +{formatBs(display.cashIncome)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -683,23 +838,33 @@ export function CashCloseView({
                     Egresos de caja
                   </span>
                   <span className="tabular-nums text-red-300">
-                    −{formatPrice(stats.cashExpense)}
+                    −{formatBs(display.cashExpense)}
                   </span>
                 </div>
+                {display.autoSurplus > 0 && (
+                  <div className="flex justify-between">
+                    <span className="pl-4 text-xs text-slate-400">
+                      Excedente automático (ingreso)
+                    </span>
+                    <span className="tabular-nums text-emerald-300">
+                      +{formatBs(display.autoSurplus)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between border-t border-slate-800 pt-1">
                   <span className="text-white">Contado en gaveta</span>
                   <span className="tabular-nums font-black text-emerald-300">
-                    {formatPrice(countedCash)}
+                    {formatBs(display.countedCash)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between pt-1">
-                  <span className="text-white">Faltante</span>
-                  <DiffBadge diff={diffCash} />
+                  <span className="text-white">Diferencia</span>
+                  <DiffBadge diff={display.diffCash} />
                 </div>
-                {diffCash > 0 && (
+                {!alreadyClosed && liveDiff.kind === "SOBRANTE" && (
                   <p className="text-xs text-slate-400">
-                    Al confirmar, el excedente se registrará automáticamente
-                    como ingreso.
+                    Al confirmar, el excedente de {formatBs(liveDiff.amount)} se
+                    registrará automáticamente como ingreso.
                   </p>
                 )}
               </div>
@@ -715,7 +880,7 @@ export function CashCloseView({
                     <QrCode className="h-4 w-4" /> Ventas por QR
                   </span>
                   <span className="tabular-nums font-semibold text-white">
-                    {formatPrice(stats.systemQr)}
+                    {formatBs(display.systemQr)}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -723,21 +888,25 @@ export function CashCloseView({
                     Recargas de pensionados (QR)
                   </span>
                   <span className="tabular-nums text-slate-300">
-                    {formatPrice(stats.rechargeQr)}
+                    {formatBs(display.rechargeQr)}
                   </span>
                 </div>
                 <div className="flex justify-between border-t border-slate-800 pt-1">
                   <span className="text-white">Total QR esperado</span>
                   <span className="tabular-nums font-black text-white">
-                    {formatPrice(stats.systemQr + stats.rechargeQr)}
+                    {formatBs(
+                      fromCents(
+                        toCents(display.systemQr) + toCents(display.rechargeQr),
+                      ),
+                    )}
                   </span>
                 </div>
               </div>
-              {stats.systemCard > 0 && (
+              {display.systemCard > 0 && (
                 <p className="mt-3 border-t border-slate-800 pt-2 text-sm">
                   <span className="text-white">Tarjeta (sistema):</span>{" "}
                   <span className="tabular-nums font-semibold text-white">
-                    {formatPrice(stats.systemCard)}
+                    {formatBs(display.systemCard)}
                   </span>
                 </p>
               )}
@@ -754,23 +923,23 @@ export function CashCloseView({
                   Consumos por cuenta (no entran a la caja)
                 </p>
                 <p className="text-xl font-black tabular-nums text-white">
-                  {formatPrice(stats.pensionSales)}
+                  {formatBs(display.pensionSales)}
                 </p>
               </div>
               <div>
                 <p className="text-xs text-slate-400">Recargas en efectivo</p>
                 <p className="text-xl font-black tabular-nums text-emerald-300">
-                  {formatPrice(stats.rechargeCash)}
+                  {formatBs(display.rechargeCash)}
                 </p>
               </div>
               <div>
                 <p className="text-xs text-slate-400">Recargas en QR</p>
                 <p className="text-xl font-black tabular-nums text-white">
-                  {formatPrice(stats.rechargeQr)}
+                  {formatBs(display.rechargeQr)}
                 </p>
               </div>
             </div>
-            {stats.splitOrders > 0 && (
+            {!alreadyClosed && stats.splitOrders > 0 && (
               <p className="mt-3 flex items-center gap-1 border-t border-slate-800 pt-2 text-sm text-slate-300">
                 <Divide className="h-4 w-4" />
                 {stats.splitOrders} pedido
@@ -778,9 +947,10 @@ export function CashCloseView({
                 (efectivo/QR) — los montos ya están prorrateados en el resumen.
               </p>
             )}
-            {stats.deliveredOrders > 0 && (
+            {!alreadyClosed && stats.paidOrders > 0 && (
               <p className="mt-1 text-xs text-slate-400">
-                Pedidos entregados hoy: {stats.deliveredOrders}
+                Pedidos cobrados hoy: {stats.paidOrders} (incluye pagados no
+                entregados; excluye anulados).
               </p>
             )}
           </div>
@@ -798,9 +968,11 @@ export function CashCloseView({
             </span>
             <Input
               value={notes}
+              disabled={alreadyClosed || !canClose}
               onChange={(e) => {
                 setNotes(e.target.value);
                 setResult(null);
+                setPrintWarning(null);
               }}
               placeholder="Incidencias del turno, movimientos de caja, etc."
               className="w-full"
@@ -810,6 +982,7 @@ export function CashCloseView({
             <input
               type="checkbox"
               checked={printClose}
+              disabled={alreadyClosed || !canClose}
               onChange={(e) => setPrintClose(e.target.checked)}
               className="h-4 w-4"
             />
@@ -856,6 +1029,12 @@ export function CashCloseView({
               {result.text}
             </p>
           )}
+          {printWarning && (
+            <p className="rounded-md bg-amber-500/10 px-3 py-2 text-sm font-semibold text-amber-300">
+              <AlertTriangle className="mr-1 inline h-4 w-4" />
+              {printWarning}
+            </p>
+          )}
         </CardContent>
       </Card>
 
@@ -871,26 +1050,19 @@ export function CashCloseView({
                 className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-700 px-3 py-2"
               >
                 <span className="shrink-0 tabular-nums text-white">
-                  {new Date(c.closedAt).toLocaleTimeString("es-BO", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
+                  {formatLocalTime(c.closedAt)}
                 </span>
                 <span className="font-semibold text-primary">{c.userName}</span>
                 <span className="text-sm text-slate-300">
-                  Contado: {formatPrice(c.countedCash)}
+                  Contado: {formatBs(c.countedCash)}
                 </span>
                 <span className="text-sm text-slate-300">
-                  Esperado: {formatPrice(c.expectedCash)}
+                  Esperado: {formatBs(c.expectedCash)}
                 </span>
                 <DiffBadge diff={c.diffCash} />
                 {c.reopenedAt ? (
                   <Badge className="border border-amber-500/40 bg-amber-500/10 text-amber-300">
-                    Reabierto{" "}
-                    {new Date(c.reopenedAt).toLocaleTimeString("es-BO", {
-                      hour: "2-digit",
-                      minute: "2-digit",
-                    })}
+                    Reabierto {formatLocalTime(c.reopenedAt)}
                   </Badge>
                 ) : (
                   <Badge className="bg-emerald-700 text-white">Vigente</Badge>
@@ -903,8 +1075,14 @@ export function CashCloseView({
                 )}
                 {c.autoSurplus > 0 && (
                   <span className="w-full text-xs text-amber-300">
-                    Excedente registrado automáticamente:{" "}
-                    {formatPrice(c.autoSurplus)}
+                    Excedente registrado automáticamente: +
+                    {formatBs(c.autoSurplus)}
+                  </span>
+                )}
+                {c.reversedAutoSurplus > 0 && (
+                  <span className="w-full text-xs text-sky-300">
+                    Excedente revertido mediante egreso: −
+                    {formatBs(c.reversedAutoSurplus)}
                   </span>
                 )}
                 {c.notes && (

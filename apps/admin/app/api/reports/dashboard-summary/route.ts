@@ -233,7 +233,7 @@ export async function GET(request: Request) {
             },
           },
         },
-        select: { unitPrice: true },
+        select: { unitPrice: true, qty: true },
       }),
       prisma.flavor.findMany({
         where: { available: true },
@@ -357,7 +357,7 @@ export async function GET(request: Request) {
     // Toppings margin
     const rangeRevenue = rangeSum.revenue;
     const toppingsRevenue = rangeToppings.reduce(
-      (acc, t) => acc + t.unitPrice,
+      (acc, t) => acc + t.unitPrice * t.qty,
       0,
     );
     const toppingsMarginPct =

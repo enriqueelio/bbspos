@@ -9,7 +9,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@bbspos/ui";
-import { formatPrice, OrderStatus, type Order } from "@bbspos/types";
+import {
+  formatPrice,
+  orderItemUnitTotal,
+  OrderStatus,
+  type Order,
+} from "@bbspos/types";
 import { deliverOrder, reprintOrder } from "@/actions/pos";
 
 function ticketOf(order: { seq: number | null; daySeq?: number | null }) {
@@ -264,7 +269,9 @@ export function OpenOrdersView({
                               {itemLabel(item)}
                             </p>
                             <span className="shrink-0 font-mono text-xs font-bold text-slate-300">
-                              {formatPrice(item.unitPrice * item.quantity)}
+                              {formatPrice(
+                                orderItemUnitTotal(item) * item.quantity,
+                              )}
                             </span>
                           </div>
                           {item.menuItemDetail ? (
@@ -274,7 +281,14 @@ export function OpenOrdersView({
                           ) : null}
                           {item.toppings.length > 0 ? (
                             <p className="text-xs text-slate-400">
-                              + {item.toppings.map((t) => t.toppingName).join(", ")}
+                              +{" "}
+                              {item.toppings
+                                .map((t) =>
+                                  t.qty > 1
+                                    ? `${t.toppingName} x${t.qty}`
+                                    : t.toppingName,
+                                )
+                                .join(", ")}
                             </p>
                           ) : null}
                         </div>

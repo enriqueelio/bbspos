@@ -188,7 +188,9 @@ export async function printDailyReport(date?: string): Promise<string> {
   for (const order of orders) {
     for (const item of order.items) {
       itemsSold += item.quantity;
-      toppingsRevenue += item.toppings.reduce((acc, t) => acc + t.unitPrice, 0) * item.quantity;
+      toppingsRevenue +=
+        item.toppings.reduce((acc, t) => acc + t.unitPrice * t.qty, 0) *
+        item.quantity;
       // Bebidas agrupan por flavorCategory; platillos (carta y Menú del Día)
       // por menuItemCategory. Las claves históricas (SANDWICH/PANINI) se
       // consolidan en la categoría vigente.

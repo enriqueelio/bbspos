@@ -28,6 +28,7 @@ import {
   formatOrderCode,
   formatPrice,
   formatDurationMinutes,
+  orderItemUnitTotal,
   OrderStatus,
   OrderStatusLabel,
   OrderType,
@@ -566,12 +567,19 @@ function ItemsList({
                         )}
             {item.toppings.length > 0 && (
               <span className="block pl-4 text-white font-normal">
-                + {item.toppings.map((t) => t.toppingName).join(", ")}
+                +{" "}
+                {item.toppings
+                  .map((t) =>
+                    t.qty > 1
+                      ? `${t.toppingName} x${t.qty}`
+                      : t.toppingName,
+                  )
+                  .join(", ")}
               </span>
             )}
           </span>
           <span className={compact ? "shrink-0 tabular-nums" : ""}>
-            {formatPrice(item.unitPrice * item.quantity)}
+            {formatPrice(orderItemUnitTotal(item) * item.quantity)}
           </span>
         </div>
       ))}

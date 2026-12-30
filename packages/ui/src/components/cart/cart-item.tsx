@@ -41,7 +41,11 @@ export function CartItemRow({
             <div className="mt-1 text-xs text-muted-foreground">
               Toppings:{" "}
               {item.toppings
-                .map((t) => `${t.name} (+${formatPrice(t.price)})`)
+                .map((t) => {
+                  const qty = t.qty ?? 1;
+                  const label = qty > 1 ? `${t.name} x${qty}` : t.name;
+                  return `${label} (+${formatPrice(t.price * qty)})`;
+                })
                 .join(", ")}
             </div>
           )}

@@ -5,6 +5,7 @@ import {
   OrderType,
   type Order,
   type OrderItem,
+  type OrderItemTopping,
 } from "@bbspos/types";
 
 const NOW = Date.now();
@@ -19,7 +20,7 @@ function drink(opts: {
   bobaTypeName: string;
   unitPrice: number;
   quantity?: number;
-  toppings?: { toppingName: string; unitPrice: number }[];
+  toppings?: OrderItemTopping[];
 }): OrderItem {
   return {
     id: opts.id,
@@ -80,7 +81,7 @@ export const mockOrders: Order[] = [
         flavorName: "Taro",
         bobaTypeName: "Cassava",
         unitPrice: 22,
-        toppings: [{ toppingName: "Perlas", unitPrice: 4 }],
+        toppings: [{ toppingName: "Perlas", unitPrice: 4, qty: 1 }],
       }),
       menuItem({
         id: "mock-1-i2",
@@ -233,7 +234,7 @@ export const mockOrders: Order[] = [
         bobaTypeName: "Cassava",
         unitPrice: 22,
         quantity: 3,
-        toppings: [{ toppingName: "Perlas", unitPrice: 4 }],
+        toppings: [{ toppingName: "Perlas", unitPrice: 4, qty: 1 }],
       }),
     ],
   },

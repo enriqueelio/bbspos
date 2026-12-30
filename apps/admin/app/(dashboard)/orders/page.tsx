@@ -54,6 +54,7 @@ export default async function OrdersPage({
         id: t.id,
         toppingName: t.toppingName,
         unitPrice: t.unitPrice,
+        qty: t.qty,
       })),
     })),
     userId: o.userId,

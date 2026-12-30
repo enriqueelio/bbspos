@@ -106,6 +106,7 @@ export async function createOrder(
             toppings: item.toppings.map((t) => ({
               toppingName: t.toppingName,
               unitPrice: t.unitPrice,
+              qty: t.qty,
             })),
           })),
         }),

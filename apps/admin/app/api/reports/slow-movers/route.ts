@@ -113,6 +113,7 @@ async function toppingsSlowMovers(
       select: {
         toppingName: true,
         unitPrice: true,
+        qty: true,
         orderItem: { select: { quantity: true } },
       },
     }),
@@ -122,8 +123,8 @@ async function toppingsSlowMovers(
   for (const t of items) {
     const acc =
       soldByName.get(t.toppingName) ?? { unitsSold: 0, revenue: 0 };
-    acc.unitsSold += t.orderItem.quantity;
-    acc.revenue += t.unitPrice * t.orderItem.quantity;
+    acc.unitsSold += t.qty * t.orderItem.quantity;
+    acc.revenue += t.unitPrice * t.qty * t.orderItem.quantity;
     soldByName.set(t.toppingName, acc);
   }
 

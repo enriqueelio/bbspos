@@ -303,10 +303,13 @@ function OrderDetail({
                   <p className="pl-2 text-xs text-slate-400">
                     Toppings:{" "}
                     {item.toppings
-                      .map(
-                        (t) =>
-                          `${t.toppingName} (+${formatPrice(t.unitPrice)})`,
-                      )
+                      .map((t) => {
+                        const label =
+                          t.qty > 1
+                            ? `${t.toppingName} x${t.qty}`
+                            : t.toppingName;
+                        return `${label} (+${formatPrice(t.unitPrice * t.qty)})`;
+                      })
                       .join(", ")}
                   </p>
                 )}
@@ -314,7 +317,10 @@ function OrderDetail({
               <span className="whitespace-nowrap font-medium text-sm">
                 {formatPrice(
                   (item.unitPrice +
-                    item.toppings.reduce((acc, t) => acc + t.unitPrice, 0)) *
+                    item.toppings.reduce(
+                      (acc, t) => acc + t.unitPrice * t.qty,
+                      0,
+                    )) *
                     item.quantity,
                 )}
               </span>

@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
+  cartItemUnitTotal,
+  cartToppingsKey,
+  computeItemPrice,
   fidelizableCustomerWhere,
   fidelizableOrderWhere,
   isFidelizable,
+  orderItemUnitTotal,
   PaymentMethod,
   PensionType,
+  sumOrderItemToppings,
+  sumToppings,
+  toppingSubtotal,
+  type DrinkCartItem,
 } from "./index";
 
 const MOSTRADOR = { hasAccount: false };
@@ -76,5 +84,68 @@ describe("fidelizableOrderWhere", () => {
     const orden = fidelizableOrderWhere();
     const cliente = fidelizableCustomerWhere();
     expect(orden.OR[0].customer.is).toEqual(cliente);
+  });
+});
+
+describe("cantidades de extras", () => {
+  const base = 35;
+  const explosiva = { id: "explosiva", name: "Explosivas", price: 5, qty: 1 };
+  const tapioca = { id: "tapioca", name: "Tapioca", price: 4, qty: 2 };
+
+  it("calcula el subtotal de un extra multiplicando por su cantidad", () => {
+    expect(toppingSubtotal(4, 2)).toBe(8);
+    expect(toppingSubtotal(4)).toBe(4);
+  });
+
+  it("caso A: un extra suma una unidad", () => {
+    expect(sumToppings([explosiva])).toBe(5);
+    expect(computeItemPrice(base, [explosiva])).toBe(40);
+  });
+
+  it("caso B: extra repetido multiplica por su cantidad", () => {
+    const soloTapioca = { ...tapioca, qty: 2 };
+    expect(sumToppings([soloTapioca])).toBe(8);
+    expect(computeItemPrice(base, [soloTapioca])).toBe(43);
+  });
+
+  it("caso C: varios extras con cantidades distintas suman 48", () => {
+    const drink: DrinkCartItem = {
+      kind: "DRINK",
+      id: "taro",
+      size: { id: "xg", name: "Extragrande", oz: 32, available: true, imageUrl: null },
+      flavor: { id: "taro", name: "Taro", categories: ["SPECIAL"], available: true, imageUrl: null },
+      category: "SPECIAL",
+      bobaType: { id: "tap", name: "Tapioca", kind: "TAPIOCA", available: true, imageUrl: null },
+      unitPrice: base,
+      toppings: [explosiva, tapioca],
+      quantity: 1,
+    };
+    expect(sumToppings(drink.toppings)).toBe(13);
+    expect(computeItemPrice(base, drink.toppings)).toBe(48);
+    expect(cartItemUnitTotal(drink)).toBe(48);
+  });
+
+  it("tolera toppings historicos sin qty como una unidad", () => {
+    expect(sumToppings([{ price: 4 }])).toBe(4);
+    expect(computeItemPrice(base, [{ price: 5 }, { price: 4 }])).toBe(44);
+  });
+
+  it("calcula subtotales de un OrderItemTopping con qty", () => {
+    const toppings = [
+      { toppingName: "Explosivas", unitPrice: 5, qty: 1 },
+      { toppingName: "Tapioca", unitPrice: 4, qty: 2 },
+    ];
+    expect(sumOrderItemToppings(toppings)).toBe(13);
+    expect(orderItemUnitTotal({ unitPrice: base, toppings })).toBe(48);
+  });
+
+  it("distingue combinaciones de extras con distinta cantidad", () => {
+    const uno = cartToppingsKey([{ id: "tapioca", qty: 1 }, { id: "explosiva", qty: 1 }]);
+    const dos = cartToppingsKey([{ id: "tapioca", qty: 2 }, { id: "explosiva", qty: 1 }]);
+    expect(uno).not.toBe(dos);
+    expect(cartToppingsKey([{ id: "tapioca" }])).toBe("tapioca");
+    expect(
+      cartToppingsKey([{ id: "tapioca", qty: 2 }, { id: "explosiva", qty: 1 }]),
+    ).toBe("explosiva+tapiocax2");
   });
 });

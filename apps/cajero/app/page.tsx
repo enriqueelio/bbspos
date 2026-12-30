@@ -62,7 +62,7 @@ function toPlainOrder(order: {
     unitPrice: number;
     quantity: number;
     tiempoProduccion: number;
-    toppings: { toppingName: string; unitPrice: number }[];
+    toppings: { toppingName: string; unitPrice: number; qty: number }[];
   }[];
 }): Order {
   return {

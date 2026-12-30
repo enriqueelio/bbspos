@@ -62,8 +62,8 @@ function drinkGroupSql(groupBy: Exclude<TopProductsGroupBy, "topping" | "product
 // Toppings: agrupa por topping, contando la cantidad del ítem padre y su ingreso.
 const TOPPING_SQL = `
   SELECT t."toppingName" AS key,
-         COALESCE(SUM(oi."quantity"), 0) AS unitsSold,
-         COALESCE(SUM(t."unitPrice" * oi."quantity"), 0) AS revenue
+         COALESCE(SUM(t."qty" * oi."quantity"), 0) AS unitsSold,
+         COALESCE(SUM(t."unitPrice" * t."qty" * oi."quantity"), 0) AS revenue
   FROM "OrderItemTopping" t
   JOIN "OrderItem" oi ON oi.id = t."orderItemId"
   JOIN "Order" o ON o.id = oi."orderId"

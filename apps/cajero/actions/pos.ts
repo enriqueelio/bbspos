@@ -17,10 +17,8 @@ import {
 } from "@bbspos/db";
 import {
   isLunchItem,
-  isMenuItemActiveOnWeekday,
   OrderStatus,
   PROMOS_CATEGORY_KEY,
-  zonedWeekday,
   type CartItem,
   type Catalog,
   type LunchStockState,
@@ -28,19 +26,7 @@ import {
 import { getRequiredSession } from "@/lib/session";
 import { CART_ID_COOKIE } from "@/lib/cart-id";
 import { printComandas, toComandaItem, getPrinterConfig } from "@/lib/printing";
-import productosTiempoData from "../../../data/productos-tiempo.json";
-
-const productosTiempo = productosTiempoData as Record<string, number>;
-
-/** Minutos de producción de un producto según data/productos-tiempo.json.
- *  Las bebidas de té usan la clave base "Bubble Tea"; los platillos se
- *  buscan por nombre (y opción) con 10 min como respaldo. */
-function productionMinutesFor(item: CartItem): number {
-  if (item.kind === "DRINK") return productosTiempo["Bubble Tea"] ?? 5;
-  return (
-    productosTiempo[item.name] ?? productosTiempo[item.optionName ?? ""] ?? 10
-  );
-}
+import { pricePosItems } from "@/lib/order-pricing";
 
 /** Catálogo activo para el punto de venta: tamaños, sabores, tipos de boba,
  *  la matriz de precios, los toppings disponibles, el Menú del Día vigente
@@ -163,135 +149,6 @@ export async function getPosCatalog(
       })),
     lunchMenuOpen: !isLunchCutoffPassed(),
   };
-}
-
-/** Precios autoritativos desde la BD para un set de ítems del carrito.
- *  Nunca se confía en item.unitPrice del cliente: se recalculan el precio de la
- *  bebida (matriz DrinkPrice + toppings) y el de los platillos (precio de la
- *  variante elegida o del producto base). Devuelve la forma persistible de los
- *  ítems (OrderItem create), el total y el tiempo estimado del pedido. */
-async function pricePosItems(items: CartItem[]) {
-  const toppingIds = [
-    ...new Set(
-      items.flatMap((i) =>
-        i.kind === "DRINK" ? i.toppings.map((t) => t.id) : [],
-      ),
-    ),
-  ];
-
-  const [dbToppings, drinkPrices, dbOptions, dbMenuItems] =
-    await Promise.all([
-      prisma.topping.findMany({ where: { id: { in: toppingIds } } }),
-      prisma.drinkPrice.findMany(),
-      prisma.menuItemOption.findMany({
-        where: {
-          id: {
-            in: items
-              .filter((i) => i.kind === "MENU_ITEM")
-              .map((i) => i.optionId)
-              .filter((id): id is string => Boolean(id)),
-          },
-        },
-      }),
-      prisma.menuItem.findMany({
-        where: {
-          id: {
-            in: items
-              .filter((i) => i.kind === "MENU_ITEM")
-              .map((i) => i.menuItemId),
-          },
-        },
-      }),
-    ]);
-
-  const drinkPriceByCombo = new Map(
-    drinkPrices.map((p) => [`${p.category}|${p.sizeId}|${p.bobaTypeId}`, p.price]),
-  );
-  const toppingById = new Map(dbToppings.map((t) => [t.id, t]));
-  const optionById = new Map(dbOptions.map((o) => [o.id, o]));
-  const menuItemById = new Map(dbMenuItems.map((m) => [m.id, m]));
-
-  let total = 0;
-  const orderItems = items.map((item) => {
-    if (item.quantity <= 0) {
-      throw new Error("PRECIO_INVALIDO");
-    }
-    if (item.kind === "DRINK") {
-      const base = drinkPriceByCombo.get(
-        `${item.category}|${item.size.id}|${item.bobaType.id}`,
-      );
-      if (base === undefined) {
-        throw new Error("COMBINACION_NO_DISPONIBLE");
-      }
-      const toppings = item.toppings.map((t) => {
-        const dbTopping = toppingById.get(t.id);
-        if (!dbTopping || dbTopping.price <= 0) {
-          throw new Error("PRECIO_INVALIDO");
-        }
-        return { toppingId: dbTopping.id, toppingName: dbTopping.name, unitPrice: dbTopping.price };
-      });
-      if (base <= 0) {
-        throw new Error("PRECIO_INVALIDO");
-      }
-      total += (base + toppings.reduce((sum, t) => sum + t.unitPrice, 0)) * item.quantity;
-      return {
-        sizeId: item.size.id,
-        flavorId: item.flavor.id,
-        bobaTypeId: item.bobaType.id,
-        sizeName: item.size.name,
-        flavorName: item.flavor.name,
-        flavorCategory: item.category,
-        bobaTypeName: item.bobaType.name,
-        unitPrice: base,
-        quantity: item.quantity,
-        tiempoProduccion: productionMinutesFor(item),
-        toppings: {
-          create: toppings,
-        },
-      };
-    }
-    const dbItem = menuItemById.get(item.menuItemId);
-    if (
-      !dbItem ||
-      !dbItem.available ||
-      !isMenuItemActiveOnWeekday(dbItem.activeDays, zonedWeekday())
-    ) {
-      throw new Error("El producto no está disponible hoy.");
-    }
-    let unitPrice: number | undefined;
-    if (item.optionId) {
-      const option = optionById.get(item.optionId);
-      if (!option || option.menuItemId !== dbItem.id) {
-        throw new Error("PRECIO_INVALIDO");
-      }
-      unitPrice = option.price;
-    } else {
-      unitPrice = dbItem.price;
-    }
-    if (unitPrice === undefined || unitPrice <= 0) {
-      throw new Error("PRECIO_INVALIDO");
-    }
-    total += unitPrice * item.quantity;
-    return {
-      menuItemId: item.menuItemId,
-      menuItemOptionId: item.optionId,
-      menuItemName: item.name,
-      menuItemCategory: item.category,
-      menuItemOptionName: item.optionName,
-      menuItemDetail: item.detail,
-      unitPrice,
-      quantity: item.quantity,
-      tiempoProduccion: productionMinutesFor(item),
-    };
-  });
-
-  // El tiempo estimado del pedido es el del producto que más tarda.
-  const tiempoEstimado = items.reduce(
-    (max, item) => Math.max(max, productionMinutesFor(item)),
-    0,
-  );
-
-  return { orderItems, total, tiempoEstimado };
 }
 
 /** Normaliza la hora pactada de una reserva (ISO string → Date; inválida =

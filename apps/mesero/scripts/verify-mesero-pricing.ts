@@ -72,7 +72,7 @@ function drinkLine(
     category: FlavorCategory.MILK,
     bobaType: { id: drink.bobaTypeId } as DrinkCartItem["bobaType"],
     unitPrice: 1,
-    toppings: [{ id: drink.toppingId, name: "Inventado", price: 1 }],
+    toppings: [{ id: drink.toppingId, name: "Inventado", price: 1, qty: 1 }],
     quantity,
     ...overrides,
   };

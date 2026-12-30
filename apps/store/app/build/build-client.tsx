@@ -100,7 +100,7 @@ export function BuildClient({ catalog: serverCatalog }: { catalog: Catalog }) {
       category,
       bobaType: boba,
       unitPrice: basePrice,
-      toppings: selectedToppings,
+      toppings: selectedToppings.map((t) => ({ ...t, qty: 1 })),
     });
     reset();
     router.push("/cart");

@@ -487,6 +487,7 @@ export function PosTerminal({
           id: t.id,
           name: t.name,
           price: t.price,
+          qty: 1,
         })),
       },
       productQty,

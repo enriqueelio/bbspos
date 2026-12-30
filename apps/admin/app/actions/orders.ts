@@ -268,6 +268,7 @@ export async function reprintOrder(orderId: string): Promise<string> {
         toppings: item.toppings.map((t) => ({
           toppingName: t.toppingName,
           unitPrice: t.unitPrice,
+          qty: t.qty,
         })),
       })),
     }),

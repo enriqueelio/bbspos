@@ -182,7 +182,10 @@ export async function collectReportStats(key: string): Promise<DailyReportStats>
             deliveredAt: { gte: bounds.gte, lt: bounds.lt },
           },
         },
-        select: { quantity: true, toppings: { select: { unitPrice: true } } },
+        select: {
+          quantity: true,
+          toppings: { select: { unitPrice: true, qty: true } },
+        },
       }),
       // Cuentas corrientes de pensionados: la recarga/pago de deuda es ingreso
       // real de caja del día; el consumo NO entra a la caja (ya se cobró o se
@@ -246,7 +249,7 @@ export async function collectReportStats(key: string): Promise<DailyReportStats>
   const toppingsRevenue = toppingItems.reduce(
     (acc, item) =>
       acc +
-      item.toppings.reduce((a, t) => a + t.unitPrice, 0) * item.quantity,
+      item.toppings.reduce((a, t) => a + t.unitPrice * t.qty, 0) * item.quantity,
     0,
   );
 

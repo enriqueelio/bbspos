@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   addableUnits,
+  cartToppingsKey,
   FlavorCategory,
   FlavorCategoryList,
   cartItemUnitTotal,
@@ -112,12 +113,17 @@ function reconstructOrderItems(
       for (const t of item.toppings) {
         const db = toppingByName.get(t.toppingName);
         if (db) {
-          toppings.push({ id: db.id, name: db.name, price: db.price });
+          toppings.push({
+            id: db.id,
+            name: db.name,
+            price: db.price,
+            qty: t.qty,
+          });
         } else {
           skipped.push(`${item.flavorName} · topping ${t.toppingName}`);
         }
       }
-      const toppingKey = toppings.map((t) => t.id).sort().join("+");
+      const toppingKey = cartToppingsKey(toppings);
       const id = [
         category,
         size.name,

@@ -115,6 +115,7 @@ function toPlainOrder(order: OrderWithRelations): Order {
       toppings: item.toppings.map((topping) => ({
         toppingName: topping.toppingName,
         unitPrice: topping.unitPrice,
+        qty: topping.qty,
       })),
     })),
   };

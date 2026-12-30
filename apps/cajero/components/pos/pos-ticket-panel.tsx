@@ -377,7 +377,12 @@ export function PosTicketPanel({
                   )}
                   {item.kind === "DRINK" && item.toppings.length > 0 && (
                     <p className="text-slate-400">
-                      + {item.toppings.map((t) => t.name).join(", ")}
+                      +{" "}
+                      {item.toppings
+                        .map((t) =>
+                          t.qty > 1 ? `${t.name} x${t.qty}` : t.name,
+                        )
+                        .join(", ")}
                     </p>
                   )}
                 </div>

@@ -2,13 +2,14 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import type {
-  BobaType,
-  CartItem,
-  CartTopping,
-  Flavor,
-  FlavorCategory,
-  Size,
+import {
+  cartToppingsKey,
+  type BobaType,
+  type CartItem,
+  type CartTopping,
+  type Flavor,
+  type FlavorCategory,
+  type Size,
 } from "@bbspos/types";
 
 export interface AddItemInput {
@@ -44,10 +45,7 @@ export const useCartStore = create<CartState>()(
       setDeliveryType: (deliveryType) => set({ deliveryType }),
       addItem: (input) =>
         set((state) => {
-          const toppingKey = input.toppings
-            .map((t) => t.id)
-            .sort()
-            .join("+");
+          const toppingKey = cartToppingsKey(input.toppings);
           const id = [
             input.category,
             input.size.id,
@@ -94,16 +92,27 @@ export const useCartStore = create<CartState>()(
           ...(persisted as object),
         } as CartState;
         if (Array.isArray(state.items)) {
-          state.items = state.items.map((item) => {
-            // Ítems guardados antes de la unión discriminada no traían `kind`:
-            // eran siempre bebidas y se normalizan a "DRINK".
+          state.items = state.items.map((rawItem) => {
+            const raw = rawItem as unknown as {
+              toppings?: Array<Record<string, unknown>>;
+            };
+            const toppings = Array.isArray(raw?.toppings)
+              ? raw.toppings.map((t) => ({
+                  ...t,
+                  qty:
+                    Number.isSafeInteger(t.qty) && Number(t.qty) > 0
+                      ? Number(t.qty)
+                      : 1,
+                }))
+              : [];
+            const item = { ...raw, toppings };
             if (
               item &&
               typeof item === "object" &&
               "kind" in item &&
               (item as { kind?: string }).kind === "MENU_ITEM"
             ) {
-              return item as CartItem;
+              return item as unknown as CartItem;
             }
             return { kind: "DRINK", ...(item as object) } as CartItem;
           });

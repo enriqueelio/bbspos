@@ -345,6 +345,7 @@ model OrderItemTopping {
   topping     Topping?  @relation(fields: [toppingId], references: [id], onDelete: SetNull)
   toppingName String
   unitPrice   Int
+  qty         Int       @default(1)
 
   @@index([toppingId])
 }

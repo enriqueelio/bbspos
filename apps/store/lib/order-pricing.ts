@@ -19,6 +19,7 @@ export type PricedTopping = {
   toppingId: string;
   toppingName: string;
   unitPrice: number;
+  qty: number;
 };
 
 export type PricedDrink = {
@@ -185,12 +186,16 @@ export async function priceDrinks(
         toppingId: topping.id,
         toppingName: topping.name,
         unitPrice: topping.price,
+        qty: 1,
       };
     });
 
     const unitPrice =
       basePrice +
-      itemToppings.reduce((acc, topping) => acc + topping.unitPrice, 0);
+      itemToppings.reduce(
+        (acc, topping) => acc + topping.unitPrice * topping.qty,
+        0,
+      );
 
     total += unitPrice * parsedItem.quantity;
     items.push({

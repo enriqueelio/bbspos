@@ -288,6 +288,7 @@ export interface CartTopping {
   id: string;
   name: string;
   price: number;
+  qty: number;
 }
 
 /** Bebida del carrito con su configuración completa (sabor/tamaño/boba/extras). */
@@ -341,6 +342,19 @@ export function cartItemUnitTotal(item: CartItem): number {
   return item.kind === "DRINK"
     ? item.unitPrice + sumToppings(item.toppings)
     : item.unitPrice;
+}
+
+/** Clave estable para distinguir combinaciones de extras con distinta cantidad. */
+export function cartToppingsKey(
+  toppings: { id: string; qty?: number }[],
+): string {
+  return toppings
+    .map((t) => {
+      const qty = t.qty ?? 1;
+      return qty > 1 ? `${t.id}x${qty}` : t.id;
+    })
+    .sort()
+    .join("+");
 }
 
 export const OrderStatus = {
@@ -613,6 +627,7 @@ export interface CustomerLedgerView {
 export interface OrderItemTopping {
   toppingName: string;
   unitPrice: number;
+  qty: number;
 }
 
 export interface OrderItem {
@@ -724,15 +739,39 @@ export function computeBasePrice(
   return entry ? entry.price : null;
 }
 
-export function sumToppings(toppings: Pick<Topping, "price">[]): number {
-  return toppings.reduce((acc, t) => acc + t.price, 0);
+export function toppingSubtotal(unitPrice: number, qty = 1): number {
+  return unitPrice * qty;
+}
+
+export function sumToppings(
+  toppings: { price: number; qty?: number }[],
+): number {
+  return toppings.reduce(
+    (acc, t) => acc + toppingSubtotal(t.price, t.qty ?? 1),
+    0,
+  );
 }
 
 export function computeItemPrice(
   basePrice: number,
-  toppings: Pick<Topping, "price">[],
+  toppings: { price: number; qty?: number }[],
 ): number {
   return basePrice + sumToppings(toppings);
+}
+
+export function sumOrderItemToppings(
+  toppings: OrderItemTopping[],
+): number {
+  return toppings.reduce(
+    (acc, t) => acc + toppingSubtotal(t.unitPrice, t.qty),
+    0,
+  );
+}
+
+export function orderItemUnitTotal(
+  item: Pick<OrderItem, "unitPrice" | "toppings">,
+): number {
+  return item.unitPrice + sumOrderItemToppings(item.toppings);
 }
 
 export function formatPrice(bs: number): string {

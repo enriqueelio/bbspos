@@ -207,11 +207,11 @@ export interface ComandaItem {
   menuItemDetail: string | null;
   unitPrice: number;
   quantity: number;
-  toppings: { toppingName: string; unitPrice: number }[];
+  toppings: { toppingName: string; unitPrice: number; qty: number }[];
 }
 
 export interface ComandaSourceItem extends Omit<ComandaItem, "toppings"> {
-  toppings: { toppingName: string; unitPrice: number }[];
+  toppings: { toppingName: string; unitPrice: number; qty: number }[];
 }
 
 export function toComandaItems(items: ComandaSourceItem[]): ComandaItem[] {
@@ -228,6 +228,7 @@ export function toComandaItems(items: ComandaSourceItem[]): ComandaItem[] {
     toppings: item.toppings.map((topping) => ({
       toppingName: topping.toppingName,
       unitPrice: topping.unitPrice,
+      qty: topping.qty,
     })),
   }));
 }
@@ -406,8 +407,8 @@ export function formatComanda(
     const toppingGroups = new Map<string, { count: number; total: number }>();
     for (const topping of item.toppings) {
       const g = toppingGroups.get(topping.toppingName) ?? { count: 0, total: 0 };
-      g.count += 1;
-      g.total += topping.unitPrice;
+      g.count += topping.qty;
+      g.total += topping.unitPrice * topping.qty;
       toppingGroups.set(topping.toppingName, g);
     }
     for (const [name, g] of toppingGroups) {
@@ -437,7 +438,10 @@ export function formatComanda(
 }
 
 function comandaItemTotal(item: ComandaItem): number {
-  const toppings = item.toppings.reduce((sum, t) => sum + t.unitPrice, 0);
+  const toppings = item.toppings.reduce(
+    (sum, t) => sum + t.unitPrice * t.qty,
+    0,
+  );
   return (item.unitPrice + toppings) * item.quantity;
 }
 

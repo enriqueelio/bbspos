@@ -1,14 +1,15 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import type {
-  BobaType,
-  CartItem,
-  CartTopping,
-  CategoryKey,
-  Flavor,
-  FlavorCategory,
-  Size,
+import {
+  cartToppingsKey,
+  type BobaType,
+  type CartItem,
+  type CartTopping,
+  type CategoryKey,
+  type Flavor,
+  type FlavorCategory,
+  type Size,
 } from "@bbspos/types";
 import {
   CART_ID_STORAGE_KEY,
@@ -78,7 +79,27 @@ function normalizeStoredItem(item: unknown): CartItem | null {
       detail: "detail" in raw ? raw.detail : null,
     } as CartItem;
   }
-  return { kind: "DRINK", ...(raw as object) } as CartItem;
+  const toppings = Array.isArray(raw.toppings)
+    ? raw.toppings
+        .filter(
+          (t): t is Record<string, unknown> =>
+            Boolean(t) && typeof t === "object",
+        )
+        .map((t) => {
+          const qty =
+            typeof t.qty === "number" &&
+            Number.isSafeInteger(t.qty) &&
+            t.qty > 0
+              ? t.qty
+              : 1;
+          return { ...t, qty };
+        })
+    : raw.toppings;
+  return {
+    ...raw,
+    kind: "DRINK",
+    toppings,
+  } as unknown as CartItem;
 }
 
 function loadFromStorage(): Partial<PosCartSnapshot> {
@@ -208,10 +229,7 @@ export function getPosState(): PosCartSnapshot {
 
 export function addPosItem(input: AddPosItemInput, quantity = 1) {
   const qty = Math.max(1, Math.trunc(quantity));
-  const toppingKey = input.toppings
-    .map((t) => t.id)
-    .sort()
-    .join("+");
+  const toppingKey = cartToppingsKey(input.toppings);
   const id = [
     input.category,
     input.size.name,

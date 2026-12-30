@@ -169,7 +169,7 @@ function normalizeTopping(raw: unknown): CartTopping | null {
   const name = nonEmptyString(raw.name);
   const price = nonNegativeNumber(raw.price);
   if (!id || !name || price === null) return null;
-  return { id, name, price };
+  return { id, name, price, qty: positiveQuantity(raw.qty) ?? 1 };
 }
 
 function normalizeDrink(raw: Record<string, unknown>): CartItem | null {

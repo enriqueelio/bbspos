@@ -202,7 +202,7 @@ interface ComandaItem {
   menuItemOptionName: string | null;
   unitPrice: number;
   quantity: number;
-  toppings: { toppingName: string; unitPrice: number }[];
+  toppings: { toppingName: string; unitPrice: number; qty: number }[];
 }
 
 type ComandaDeliveryType = "MESA" | "LLEVAR" | "DELIVERY";
@@ -348,8 +348,8 @@ export function formatComanda(order: ComandaOrder): string {
     const toppingGroups = new Map<string, { count: number; total: number }>();
     for (const topping of item.toppings) {
       const g = toppingGroups.get(topping.toppingName) ?? { count: 0, total: 0 };
-      g.count += 1;
-      g.total += topping.unitPrice;
+      g.count += topping.qty;
+      g.total += topping.unitPrice * topping.qty;
       toppingGroups.set(topping.toppingName, g);
     }
     for (const [name, g] of toppingGroups) {

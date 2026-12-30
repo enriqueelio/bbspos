@@ -47,7 +47,7 @@ const CATEGORY_SQL = `
 
 // Ingreso por toppings (cada topping multiplicado por la cantidad del ítem).
 const TOPPINGS_SQL = `
-  SELECT COALESCE(SUM(t."unitPrice" * oi."quantity"), 0) AS value
+  SELECT COALESCE(SUM(t."unitPrice" * t."qty" * oi."quantity"), 0) AS value
   FROM "OrderItemTopping" t
   JOIN "OrderItem" oi ON oi.id = t."orderItemId"
   JOIN "Order" o ON o.id = oi."orderId"

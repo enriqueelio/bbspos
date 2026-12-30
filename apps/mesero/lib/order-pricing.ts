@@ -262,6 +262,7 @@ export async function priceOrderItems(
             toppingId: dbTopping.id,
             toppingName: dbTopping.name,
             unitPrice: dbTopping.price,
+            qty: 1,
           };
         });
 

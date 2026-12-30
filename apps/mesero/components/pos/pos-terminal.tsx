@@ -166,6 +166,7 @@ export function PosTerminal({
   const [toastLeaving, setToastLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [ticketOpen, setTicketOpen] = useState(false);
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [variantItem, setVariantItem] = useState<MenuItemView | null>(null);
   const [variantSize, setVariantSize] = useState<
     MenuItemView["options"][number] | null
@@ -779,7 +780,7 @@ export function PosTerminal({
     }
   }
 
-  async function handleClear() {
+  function requestClear() {
     if (
       busy ||
       submittingRef.current ||
@@ -789,7 +790,10 @@ export function PosTerminal({
     ) {
       return;
     }
-    if (!window.confirm("¿Limpiar todo el pedido en curso?")) return;
+    setClearConfirmOpen(true);
+  }
+
+  async function handleClear() {
     setError(null);
     try {
       await queueHoldOp(null, async () => {
@@ -809,6 +813,7 @@ export function PosTerminal({
       resetProductBuilder();
       setTicketOpen(false);
     }
+    setClearConfirmOpen(false);
     router.refresh();
   }
 
@@ -1712,7 +1717,10 @@ export function PosTerminal({
       <Dialog
         open={ticketOpen && cart.items.length > 0}
         onOpenChange={(open) => {
-          if (!busy) setTicketOpen(open);
+          if (!busy) {
+            setTicketOpen(open);
+            if (!open) setClearConfirmOpen(false);
+          }
         }}
       >
         <DialogContent className="bottom-0 left-1/2 top-auto flex max-h-[90dvh] w-full max-w-lg -translate-x-1/2 translate-y-0 flex-col gap-0 overflow-hidden rounded-b-none rounded-t-2xl border-slate-700 bg-slate-900 p-0 text-white shadow-2xl [&>button.absolute]:hidden sm:max-w-lg sm:rounded-t-2xl sm:p-0">
@@ -1892,7 +1900,7 @@ export function PosTerminal({
               <button
                 type="button"
                 disabled={busy || holdOpsPending}
-                onClick={() => void handleClear()}
+                onClick={requestClear}
                 className="h-12 shrink-0 rounded-xl border border-red-500/40 bg-red-500/10 px-3 text-sm font-bold text-red-300 disabled:opacity-40"
               >
                 Limpiar
@@ -1917,6 +1925,67 @@ export function PosTerminal({
               </button>
             </div>
           </div>
+
+          {clearConfirmOpen && (
+            <div
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="clear-order-title"
+              aria-describedby="clear-order-description"
+              className="absolute inset-0 z-20 flex flex-col bg-slate-900"
+            >
+              <div className="flex shrink-0 items-start justify-between gap-2 border-b border-slate-800 px-4 pb-3 pt-4">
+                <div className="min-w-0">
+                  <h2
+                    id="clear-order-title"
+                    className="text-lg font-black text-white"
+                  >
+                    Limpiar pedido
+                  </h2>
+                  <p
+                    id="clear-order-description"
+                    className="mt-0.5 text-xs text-slate-400"
+                  >
+                    ¿Limpiar todo el pedido en curso?
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Cancelar limpieza"
+                  onClick={() => setClearConfirmOpen(false)}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="min-h-0 flex-1 space-y-2 px-4 py-3 text-sm text-slate-300">
+                <p className="font-semibold text-white">
+                  Se quitarán {itemCount}{" "}
+                  {itemCount === 1 ? "producto" : "productos"} del pedido actual.
+                </p>
+                <p className="text-xs text-slate-400">
+                  El carrito, la mesa y las indicaciones quedarán vacíos.
+                </p>
+              </div>
+              <div className="pb-safe flex shrink-0 gap-2 border-t border-slate-800 bg-slate-950 px-4 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setClearConfirmOpen(false)}
+                  className="h-12 flex-1 rounded-xl border border-slate-600 bg-slate-800 px-4 text-sm font-bold text-slate-200 hover:text-white"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || holdOpsPending}
+                  onClick={() => void handleClear()}
+                  className="h-12 flex-1 rounded-xl bg-red-600 px-4 text-sm font-black text-white shadow transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Sí, limpiar todo
+                </button>
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

@@ -8,8 +8,16 @@ import { syncLunchHolds } from "@/actions/lunch-stock";
 import { usePosCart } from "./pos-cart-store";
 import { PosTerminal } from "./pos-terminal";
 import { OpenOrdersView } from "./open-orders-view";
+import { ConfirmDialog } from "./confirm-dialog";
 
 type Tab = "nuevo" | "pedidos";
+
+type ConfirmRequest = {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+};
 
 export function MeseroTerminal({
   catalog,
@@ -24,6 +32,9 @@ export function MeseroTerminal({
   const [tab, setTab] = useState<Tab>("nuevo");
   const [orders, setOrders] = useState(initialOrders);
   const [roundTarget, setRoundTarget] = useState<Order | null>(null);
+  const [confirmRequest, setConfirmRequest] = useState<ConfirmRequest | null>(
+    null,
+  );
   const cart = usePosCart(userId);
   const loadingRef = useRef(false);
 
@@ -66,42 +77,57 @@ export function MeseroTerminal({
     };
   }, [loadOrders, router]);
 
+  async function discardCart() {
+    try {
+      await syncLunchHolds(cart.cartId, []);
+    } catch {
+      // El TTL libera lo que quede si falla la red.
+    }
+    cart.clear();
+  }
+
   async function handleStartRound(order: Order) {
     if (roundTarget?.id === order.id) {
       setTab("nuevo");
       return;
     }
-    if (
-      cart.items.length > 0 &&
-      !window.confirm(
-        "Hay productos en el carrito actual. ¿Descartarlos para agregar una ronda a este pedido?",
-      )
-    ) {
+    if (cart.items.length > 0) {
+      setConfirmRequest({
+        title: "Cambiar a ronda",
+        description:
+          "Hay productos en el carrito actual. ¿Descartarlos para agregar una ronda a este pedido?",
+        confirmLabel: "Descartar y agregar ronda",
+        onConfirm: () => {
+          void (async () => {
+            await discardCart();
+            setRoundTarget(order);
+            setTab("nuevo");
+          })();
+        },
+      });
       return;
     }
-    try {
-      await syncLunchHolds(cart.cartId, []);
-    } catch {
-      // El TTL libera lo que quede si falla la red.
-    }
-    cart.clear();
+    await discardCart();
     setRoundTarget(order);
     setTab("nuevo");
   }
 
   async function handleCancelRound() {
-    if (
-      cart.items.length > 0 &&
-      !window.confirm("¿Descartar los productos agregados a la ronda?")
-    ) {
+    if (cart.items.length > 0) {
+      setConfirmRequest({
+        title: "Descartar ronda",
+        description: "¿Descartar los productos agregados a la ronda?",
+        confirmLabel: "Descartar ronda",
+        onConfirm: () => {
+          void (async () => {
+            await discardCart();
+            setRoundTarget(null);
+          })();
+        },
+      });
       return;
     }
-    try {
-      await syncLunchHolds(cart.cartId, []);
-    } catch {
-      // El TTL libera lo que quede si falla la red.
-    }
-    cart.clear();
+    await discardCart();
     setRoundTarget(null);
   }
 
@@ -187,6 +213,22 @@ export function MeseroTerminal({
           onStartRound={handleStartRound}
         />
       </div>
+
+      <ConfirmDialog
+        open={confirmRequest !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirmRequest(null);
+        }}
+        title={confirmRequest?.title ?? ""}
+        description={confirmRequest?.description}
+        confirmLabel={confirmRequest?.confirmLabel ?? "Aceptar"}
+        destructive
+        onConfirm={() => {
+          const action = confirmRequest?.onConfirm;
+          setConfirmRequest(null);
+          action?.();
+        }}
+      />
     </div>
   );
 }

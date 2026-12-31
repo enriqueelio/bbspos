@@ -2,6 +2,10 @@
 
 Monorepo de la tienda de bubble drinks "Bubba": una app de clientes para armar y pedir bebidas y un panel admin para gestionar el catálogo y los pedidos.
 
+## Documentación
+
+Toda la documentación operativa, planes, guías e informes está en [`docs/`](docs/README.md).
+
 ## Stack
 
 - **Monorepo**: pnpm workspaces + Turborepo

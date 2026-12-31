@@ -26,3 +26,4 @@ Monorepo pnpm `bbspos`: POS de té (Bubble Tea). Apps Next.js: `apps/admin` (300
 ## Nota
 
 - La tabla de pedidos del admin usa CVA (`apps/admin/components/orders/statusVariants.ts`, adaptado del cajero, incluye `ANULADO` como estado visual). El pulso rojo del borde usa `animate-border-pulse`, definido en `apps/admin/app/globals.css`.
+- La documentación operativa, planes, guías e informes vive en `docs/`; ver `docs/README.md` como índice.

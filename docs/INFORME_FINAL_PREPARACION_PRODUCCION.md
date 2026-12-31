@@ -68,7 +68,7 @@ La instalación de la PC nueva debe seguir `PLAN_INSTALACION_LIMPIA_CON_CATALOGO
 
 ### 2.7 Documentación
 
-Se actualizaron o crearon:
+Se actualizaron o crearon en `docs/`:
 
 - `INFORME_FINAL_PREPARACION_PRODUCCION.md` (este documento)
 - `INFORME_CORRECCIONES_PRE_DESPLIEGUE.md`
@@ -81,7 +81,7 @@ Se actualizaron o crearon:
 - `CHECKLIST_PUESTA_EN_MARCHA.md` (actualizado)
 - `GUIA_INSTALACION_BBSPOS_WINDOWS11.md`: se añadió aviso de vigencia y remisión a los documentos nuevos.
 - `scripts/install-new-pc.ps1` y `scripts/instalar-nueva-pc.bat`: instalador unificado para la PC nueva.
-- `scripts/https-proxy/INSTALL-CA.txt` y `scripts/https-proxy/lan-ip.txt`: actualizados para la ubicación nueva de `rootCA.pem` y el host de `server.config.json`.
+- `INSTALL-CA.txt` y `lan-ip.txt`: actualizados para la ubicación nueva de `rootCA.pem` y el host de `server.config.json`.
 
 ## 3. Evidencia de pruebas
 

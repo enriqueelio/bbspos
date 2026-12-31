@@ -600,10 +600,10 @@ Windows 11
 - `INFORME_CORRECCION_EXTRAS_BUBBAS.md`
 - `scripts/prod-start.ps1`, `prod-start.bat`, `restart-prod.ps1`, `restart-prod.bat`, `stop-servers.ps1`, `start-server.mjs`, `start-server-hidden.vbs`
 - `scripts/bbspos-tray.ps1`, `scripts/pwa-autostart.ps1`, `tools/start-workers.bat`
-- `scripts/https-proxy/proxy.mjs`, `scripts/https-proxy/INSTALL-CA.txt`, certificados y `server.config.json`
+- `scripts/https-proxy/proxy.mjs`, `docs/INSTALL-CA.txt`, certificados y `server.config.json`
 - `scripts/setup-env.mjs`
 - `packages/db/scripts/backup-db.mjs`, `scripts/backup-db.bat`, `scripts/install-backup-task.ps1`, `scripts/restore-db.ps1`, `scripts/apply-pending-restore.ps1`, `scripts/list-backups.ps1`
 - `packages/db/scripts/daily-report-worker.ts`, `telegram-alert-worker.ts`, `menu-day-cleanup-worker.ts`
 - `packages/db/src/printer.ts`, `apps/*/lib/printing.ts`, `scripts/printer-pos80.ps1`, `scripts/printer-bbs.bat`, `scripts/printer-original.bat`
 - `apps/cajero/lib/printing.ts`, `apps/cajero/scripts/` y pruebas referidas en el informe
-- `docs/backup-restore.md`, `docs/TRAY-SERVIDORES.md`, `README.md`, `scripts/https-proxy/INSTALL-CA.txt` (documentos parcialmente desactualizados)
+- `docs/backup-restore.md`, `docs/TRAY-SERVIDORES.md`, `README.md`, `docs/INSTALL-CA.txt` (documentos parcialmente desactualizados)

@@ -13,7 +13,7 @@ process.env.DATABASE_URL ??= `file:${path
 
 const XLSX = require("C:/Users/lelio/Documents/bbspos/apps/admin/node_modules/xlsx");
 
-const OUT = "C:/Users/lelio/Documents/bbspos/informes/productos-tiempos-produccion.xlsx";
+const OUT = "C:/Users/lelio/Documents/bbspos/docs/productos-tiempos-produccion.xlsx";
 
 const CATEGORY_LABEL: Record<string, string> = {
   MILK: "Leche",

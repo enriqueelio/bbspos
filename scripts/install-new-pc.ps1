@@ -887,7 +887,7 @@ function Write-InstallSummary {
     Write-Log "  4. Instalar rootCA.pem en tablets/celulares y probar HTTPS en cada dispositivo."
     Write-Log "  5. Instalar la impresora y probar comanda/ticket."
     Write-Log "  6. Confirmar perfil de red Privada y reglas de firewall."
-    Write-Log "  7. Completar CHECKLIST_PUESTA_EN_MARCHA.md y aceptar RPO/RTO por escrito."
+    Write-Log "  7. Completar docs\CHECKLIST_PUESTA_EN_MARCHA.md y aceptar RPO/RTO por escrito."
     Write-Log "  8. Si se omitio la prueba de restauracion o falta probar rollback, hacerlo antes de abrir."
     Write-Log "  9. Opcional: instalar bandeja iniciando sesion como $ServiceAccount y ejecutando scripts\instalar-tray.bat."
     Write-Log "========================================================"

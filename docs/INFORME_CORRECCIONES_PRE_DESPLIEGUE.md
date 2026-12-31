@@ -133,6 +133,6 @@ Se crearon o actualizaron los documentos listados en `INFORME_FINAL_PREPARACION_
 - Respaldo/restauración: `scripts/backup-config.ps1`, `scripts/backup-job.ps1`, `scripts/install-backup-task.ps1`, `packages/db/scripts/backup-db.mjs`, `scripts/restore-db.ps1`, `scripts/apply-pending-restore.ps1`.
 - TLS: `scripts/setup-tls.ps1`, `scripts/check-tls.mjs`, `scripts/lib/tls-config.mjs`, `scripts/https-proxy/proxy.mjs`, `scripts/https-proxy.mjs`, `.gitignore`.
 - Catálogo: `packages/db/scripts/lib/catalog-transfer.mjs`, `packages/db/scripts/export-catalog.mjs`, `packages/db/scripts/import-catalog.mjs`, `packages/db/scripts/verify-catalog-transfer.mjs`, `packages/db/package.json`.
-- Documentación: nuevos informes, guías y planes en la raíz; actualizaciones de `PLAN_RESPALDO_Y_RECUPERACION.md`, `CHECKLIST_PUESTA_EN_MARCHA.md` y `GUIA_INSTALACION_BBSPOS_WINDOWS11.md`.
+- Documentación: nuevos informes, guías y planes en `docs/`; actualizaciones de `docs/PLAN_RESPALDO_Y_RECUPERACION.md`, `docs/CHECKLIST_PUESTA_EN_MARCHA.md` y `docs/GUIA_INSTALACION_BBSPOS_WINDOWS11.md`.
 
 No se debe asumir que estos cambios están aprobados para producción hasta cumplir las condiciones de `INFORME_FINAL_PREPARACION_PRODUCCION.md`.

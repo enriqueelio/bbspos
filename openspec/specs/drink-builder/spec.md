@@ -41,12 +41,12 @@ El sistema SHALL presentar la selección de sabor organizada en las categorías 
 
 ### Requirement: Cálculo de precio
 
-El sistema SHALL calcular el precio de la bebida consultando la matriz de precios según la combinación de categoría, tamaño y tipo de boba seleccionados, y SHALL sumar el precio de cada topping opcional elegido. SHALL mostrarlo en tiempo real mientras el cliente configura, en bolivianos.
+El sistema SHALL calcular el precio de la bebida consultando la matriz de precios según la combinación de categoría, tamaño y tipo de boba seleccionados, y SHALL sumar `precio unitario × cantidad` de cada topping opcional elegido. La tienda no SHALL ofrecer selector de cantidad por topping: cada topping seleccionado SHALL registrarse con `qty = 1`. SHALL mostrarlo en tiempo real mientras el cliente configura, en bolivianos.
 
 #### Scenario: Precio refleja la selección completa
 
 - **WHEN** el cliente ha seleccionado categoría, sabor, tamaño y boba
-- **THEN** el sistema muestra el precio base de la matriz para esa combinación más el precio de los toppings seleccionados
+- **THEN** el sistema muestra el precio base de la matriz para esa combinación más el precio unitario de cada topping seleccionado
 
 #### Scenario: Precio sin selección completa
 
@@ -56,7 +56,12 @@ El sistema SHALL calcular el precio de la bebida consultando la matriz de precio
 #### Scenario: Toppings modifican el precio
 
 - **WHEN** el cliente agrega o quita un topping opcional
-- **THEN** el precio mostrado se actualiza sumando o restando el precio de ese topping
+- **THEN** el precio mostrado se actualiza sumando o restando el precio unitario de ese topping
+
+#### Scenario: Topping de tienda es unitario
+
+- **WHEN** el cliente marca un topping en el configurador de la tienda
+- **THEN** el topping se incluye una sola vez con `qty = 1` y suma un precio unitario al total
 
 ### Requirement: Agregar bebida al carrito
 
@@ -93,14 +98,19 @@ El sistema SHALL permitir al cliente quitar una bebida del carrito, cambiar su c
 
 ### Requirement: Selección de toppings opcionales
 
-El sistema SHALL permitir al cliente seleccionar varios toppings opcionales de los disponibles, cada uno con su precio aditivo en bolivianos, y SHALL mostrarlos como parte de la configuración de la bebida.
+El sistema SHALL permitir al cliente seleccionar varios toppings opcionales de los disponibles, cada uno con su precio aditivo en bolivianos y cantidad 1, y SHALL mostrarlos como parte de la configuración de la bebida. Un topping marcado no SHALL duplicarse como una segunda línea.
 
 #### Scenario: Multiselección de toppings
 
 - **WHEN** el cliente marca más de un topping disponible
-- **THEN** todos los toppings marcados se incluyen en la bebida y suman su precio al total
+- **THEN** todos los toppings marcados se incluyen en la bebida con `qty = 1` y suman su precio unitario al total
 
 #### Scenario: Quitar un topping
 
 - **WHEN** el cliente desmarca un topping ya seleccionado
 - **THEN** el topping deja de incluirse y su precio se retira del total
+
+#### Scenario: Carrito compatible con cantidades de extras
+
+- **WHEN** el carrito contiene una bebida con un topping de cantidad mayor a 1, aunque la tienda no genere ese valor
+- **THEN** el subtotal del carrito multiplica el precio de ese topping por su cantidad

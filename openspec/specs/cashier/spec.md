@@ -85,6 +85,11 @@ La cola del cajero SHALL mostrar los pedidos del día: primero los pendientes �
 - **WHEN** el cajero expande una tarjeta y hay otra tarjeta expandida
 - **THEN** la tarjeta anterior se contrae y solo la nueva permanece expandida
 
+#### Scenario: Detalle de extras con cantidad
+
+- **WHEN** el cajero expande la tarjeta de una bebida de 35 Bs con Explosiva ×1 de 5 Bs y Tapioca ×2 de 4 Bs cada una
+- **THEN** el detalle muestra los extras y `x2` solo en Tapioca, y el total del pedido es 48 Bs
+
 #### Scenario: Cola vacía
 
 - **WHEN** no existen pedidos en estados pendientes

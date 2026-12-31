@@ -31,12 +31,22 @@ El sistema SHALL permitir al administrador guardar como impresora de comandas cu
 
 ### Requirement: Impresión automática de comanda
 
-El sistema SHALL enviar a la impresora de comandas configurada el ticket del pedido (número en tres dígitos, cliente, fecha, bebidas con toppings e indicaciones especiales si las hay, total) inmediatamente después de confirmarse el pedido.
+El sistema SHALL enviar a la impresora de comandas configurada el ticket del pedido (número en tres dígitos, cliente, fecha, bebidas con toppings e indicaciones especiales si las hay, total) inmediatamente después de confirmarse el pedido. Los toppings SHALL agruparse por nombre sumando su `qty`: con cantidad total 1 SHALL imprimirse `+ Nombre`; con cantidad mayor a 1 SHALL imprimirse `Nx + Nombre`. El subtotal del topping SHALL ser `precio unitario × qty`, y el total del pedido SHALL incluir los extras multiplicados por su cantidad.
 
 #### Scenario: Pedido confirmado con impresora configurada
 
 - **WHEN** un cliente confirma un pedido y existe una impresora de comandas configurada
 - **THEN** el servidor imprime la comanda con los datos del pedido sin intervención del cliente, incluidas las indicaciones especiales cuando las haya
+
+#### Scenario: Comanda con extra unitario
+
+- **WHEN** la comanda incluye una bebida con Tapioca ×1 de 4 Bs
+- **THEN** se imprime `+ Tapioca` con subtotal de 4 Bs, sin anteponer `1x`
+
+#### Scenario: Comanda con extra repetido
+
+- **WHEN** la comanda incluye una bebida con Tapioca ×2 de 4 Bs
+- **THEN** se imprime una sola línea `2x + Tapioca` con subtotal de 8 Bs, y el total del pedido incluye esos 8 Bs
 
 ### Requirement: Tolerancia a fallos de impresión
 

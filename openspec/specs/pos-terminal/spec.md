@@ -53,28 +53,43 @@ El terminal SHALL mostrar selectores de tamaño (Grande/Extragrande) y tipo de b
 - **WHEN** el usuario ha seleccionado sabor, tamaño y tipo de boba
 - **THEN** el botón "Confirmar producto" se habilita y muestra el subtotal calculado
 
-### Requirement: Selector de toppings opcionales
+### Requirement: Selector de toppings opcionales con cantidad
 
-El terminal SHALL mostrar una fila de botones de toppings extra que el usuario puede activar/desactivar como selección múltiple. Cada topping muestra su nombre y precio adicional.
+El terminal SHALL mostrar una fila de controles de toppings extra que el usuario puede activar/desactivar como selección múltiple. Cada topping SHALL mostrar su nombre y precio unitario. Para cada topping seleccionado, el terminal SHALL permitir ajustar una cantidad entera mayor o igual a 1, mostrando la cantidad (`xN`) y el subtotal del extra como `precio unitario × cantidad`. Un mismo topping SHALL ocupar una sola línea con su cantidad; el sistema SHALL rechazar extras duplicados. Llevar la cantidad a cero o desactivar el topping SHALL quitarlo de la selección.
 
 #### Scenario: Agregar topping
 
-- **WHEN** el usuario toca un topping no seleccionado
-- **THEN** el topping se resalta y su precio se agrega al subtotal del producto en progreso
+- **WHEN** el usuario activa un topping no seleccionado
+- **THEN** el topping se resalta con cantidad inicial 1 y su precio unitario se agrega al subtotal del producto en progreso
+
+#### Scenario: Aumentar cantidad de un topping
+
+- **WHEN** el usuario aumenta de 1 a 2 la cantidad de un topping seleccionado
+- **THEN** el control muestra `x2` y agrega `2 × precio unitario` al subtotal del extra
 
 #### Scenario: Quitar topping
 
-- **WHEN** el usuario toca un topping ya seleccionado
-- **THEN** el topping se deselecciona y su precio se resta del subtotal
+- **WHEN** el usuario desactiva un topping o lleva su cantidad a cero
+- **THEN** el topping se quita de la selección y su subtotal deja de contarse
+
+#### Scenario: Extra repetido conserva una sola línea
+
+- **WHEN** el usuario aumenta dos veces la cantidad del mismo topping
+- **THEN** el producto en progreso conserva un único topping con cantidad 2, no dos toppings duplicados
 
 ### Requirement: Pre-ticket del producto en progreso
 
-El terminal SHALL mostrar un área de pre-ticket que aparece solo cuando hay un sabor seleccionado, mostrando: nombre del sabor, tamaño + tipo de boba, lista de toppings, subtotal, y botón "Confirmar producto".
+El terminal SHALL mostrar un área de pre-ticket que aparece solo cuando hay un sabor seleccionado, mostrando: nombre del sabor, tamaño + tipo de boba, lista de toppings con su cantidad, subtotal, y botón "Confirmar producto". El subtotal SHALL calcularse como `(precio base + Σ precio unitario del topping × cantidad del topping) × cantidad del producto`.
 
 #### Scenario: Producto en progreso
 
 - **WHEN** el usuario ha seleccionado un sabor
 - **THEN** aparece el pre-ticket con el resumen del producto que se está armando
+
+#### Scenario: Subtotal con extras repetidos
+
+- **WHEN** el producto en curso tiene una base de 35 Bs, Explosiva ×1 de 5 Bs y Tapioca ×2 de 4 Bs cada una
+- **THEN** el pre-ticket muestra ambos toppings con sus cantidades y el subtotal de 48 Bs
 
 #### Scenario: Confirmar producto
 
@@ -83,12 +98,22 @@ El terminal SHALL mostrar un área de pre-ticket que aparece solo cuando hay un 
 
 ### Requirement: Ticket en curso
 
-El terminal SHALL mantener un ticket en curso que muestra todos los productos agregados con: cantidad x sabor, tamaño . tipo de boba, toppings, precio por línea, y botones de cantidad (+/-) y eliminar para cada item.
+El terminal SHALL mantener un ticket en curso que muestra todos los productos agregados con: cantidad x sabor, tamaño . tipo de boba, toppings con su cantidad cuando sea mayor que 1 (`xN`), precio por línea calculado como `(precio base + Σ precio unitario del topping × cantidad) × cantidad del producto`, y botones de cantidad (+/-) y eliminar para cada item. Bebidas con la misma configuración pero distinta cantidad de un topping SHALL mantenerse como líneas separadas.
 
 #### Scenario: Agregar producto al ticket
 
 - **WHEN** el usuario confirma un producto
-- **THEN** el producto aparece en el ticket en curso con cantidad 1 y su configuración completa
+- **THEN** el producto aparece en el ticket en curso con cantidad 1, su configuración completa y el precio por línea calculado con las cantidades de sus toppings
+
+#### Scenario: Bebida con extras repetidos en el ticket
+
+- **WHEN** se agrega una bebida de 35 Bs con Explosiva ×1 de 5 Bs y Tapioca ×2 de 4 Bs cada una
+- **THEN** el ticket muestra la cantidad `x2` del topping correspondiente y la línea por 48 Bs
+
+#### Scenario: Mismo producto con distinta cantidad de extra
+
+- **WHEN** el ticket tiene dos bebidas idénticas pero una con Tapioca ×1 y otra con Tapioca ×2
+- **THEN** ambas se conservan como líneas separadas con precios distintos
 
 #### Scenario: Modificar cantidad
 
@@ -174,12 +199,17 @@ El terminal SHALL mostrar un botón de envío cuyo texto y comportamiento depend
 
 ### Requirement: Persistencia del carrito
 
-El terminal SHALL persistir el estado del carrito en localStorage para sobrevivir recargas de página, pero SHALL limpiar el carrito al montar el componente para evitar estados heredados de sesiones anteriores. La persistencia SHALL incluir los ítems, el nombre del cliente, el tipo de entrega y las indicaciones especiales.
+El terminal SHALL persistir el estado del carrito en localStorage para sobrevivir recargas de página, pero SHALL limpiar el carrito al montar el componente para evitar estados heredados de sesiones anteriores. La persistencia SHALL incluir los ítems con la cantidad (`qty`) de cada topping, el nombre del cliente, el tipo de entrega y las indicaciones especiales. Al restaurar un topping sin `qty`, el terminal SHALL interpretarlo como cantidad 1.
 
 #### Scenario: Recarga de página
 
 - **WHEN** el usuario recarga la página teniendo productos en el carrito
 - **THEN** los productos, el nombre, el tipo de entrega y las notas persistidos se restauran desde localStorage
+
+#### Scenario: Recarga con extras de cantidad mayor a uno
+
+- **WHEN** el usuario recarga la página con una bebida que tiene Tapioca ×2 en el carrito
+- **THEN** el carrito restaurado conserva `qty = 2` del topping y recalcula el subtotal con `2 × precio unitario`
 
 #### Scenario: Nuevo inicio de sesión
 

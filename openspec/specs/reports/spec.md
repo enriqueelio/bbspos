@@ -72,6 +72,30 @@ El sistema SHALL generar para un día calendario el total de ingresos, la cantid
 - **WHEN** el reporte incluye ventas de un periodo previo a la consolidación de `SANDWICH`/`PANINI` en `SANDWICHES`
 - **THEN** el desglose etiqueta esas ventas con el nombre de `SANDWICHES` configurado en el catálogo y las muestra bajo la misma línea de la categoría
 
+### Requirement: Extras multiplicados por su cantidad en reportes
+
+El ingreso por extras SHALL calcularse como `Σ unitPrice × qty`. Cuando el agregado represente ítems completos, SHALL multiplicarse además por `quantity` del `OrderItem`: el cierre diario y los rankings de toppings y productos de baja rotación SHALL usar `qty × quantity` para unidades e `unitPrice × qty × quantity` para ingresos. El margen de toppings del dashboard SHALL sumar `unitPrice × qty`. La exportación CSV de los rankings SHALL reflejar esos mismos valores.
+
+#### Scenario: Cierre diario con extras repetidos
+
+- **WHEN** un pedido entregado tiene 2 bebidas iguales y cada una lleva Tapioca ×2 de 4 Bs
+- **THEN** el cierre diario suma 16 Bs de ingreso por toppings
+
+#### Scenario: Margen de toppings del dashboard
+
+- **WHEN** el rango del dashboard tiene una bebida con Tapioca ×2 de 4 Bs
+- **THEN** el margen de toppings suma 8 Bs por ese extra
+
+#### Scenario: Ranking de toppings con cantidad
+
+- **WHEN** se vendió un ítem con `quantity = 2` y Tapioca ×2 de 4 Bs
+- **THEN** el ranking de toppings reporta 4 unidades vendidas y 16 Bs de ingreso para Tapioca
+
+#### Scenario: Baja rotación de toppings con cantidad
+
+- **WHEN** se vendió un ítem con `quantity = 2` y Tapioca ×2 de 4 Bs
+- **THEN** la baja rotación de toppings registra 4 unidades y 16 Bs de ingreso para Tapioca
+
 ### Requirement: Evolución de ventas por rango de fechas
 
 El sistema SHALL generar una serie temporal de ventas entre dos fechas agrupada por día, semana o mes, con totales del periodo, identificación del mejor día y comparación contra el periodo anterior de igual duración.

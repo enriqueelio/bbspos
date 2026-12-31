@@ -74,6 +74,45 @@ Al cotizar o crear o editar un pedido desde las terminales de cajero y mesero, e
 - **WHEN** un ítem envía una variante que no pertenece al plato indicado
 - **THEN** el servidor rechaza la operación con un error de precio inválido y no crea el pedido
 
+### Requirement: Cantidades de extras en bebidas
+
+Cada `OrderItemTopping` SHALL persistir una cantidad entera positiva (`qty`) además del `toppingId`, nombre y precio unitario. Un mismo topping SHALL aparecer una sola vez por `OrderItem`; el sistema SHALL rechazar extras duplicados. El total de la bebida SHALL calcularse como `(precio base + Σ precio unitario del topping × qty) × quantity del OrderItem`, y el ingreso de extras SHALL seguir la misma fórmula. Los pedidos históricos sin cantidad SHALL interpretarse con `qty = 1` mediante el valor por defecto de la base de datos. Los terminales que no ofrezcan selector de cantidad por extra (Mesero y tienda) SHALL registrar cada topping con `qty = 1`.
+
+#### Scenario: Extra con cantidad mayor a uno
+
+- **WHEN** se crea un pedido con una bebida de 35 Bs, Explosiva ×1 de 5 Bs y Tapioca ×2 de 4 Bs cada una
+- **THEN** la base guarda dos filas de topping, una con `qty = 1` y otra con `qty = 2`, y el total de la bebida es 48 Bs
+
+#### Scenario: Cantidad multiplicada por unidades del producto
+
+- **WHEN** un `OrderItem` de bebida tiene `quantity = 2` y Tapioca ×2 de 4 Bs
+- **THEN** el total del ítem incluye `2 × (base + 8 Bs)` y el ingreso de extras del pedido suma `2 × 8 Bs`
+
+#### Scenario: Extra duplicado rechazado
+
+- **WHEN** una petición de creación de pedido envía dos veces el mismo `toppingId` en una bebida
+- **THEN** el servidor rechaza el pedido y no guarda ni el pedido ni sus ítems
+
+#### Scenario: Cantidad de extra inválida rechazada
+
+- **WHEN** una petición envía `qty` cero, negativa, decimal, no numérica o ausente en un topping
+- **THEN** el servidor rechaza el pedido sin persistir datos
+
+#### Scenario: El servidor recalcula desde el catálogo
+
+- **WHEN** el cliente envía un precio manipulado para un topping con `qty = 2`
+- **THEN** el servidor ignora el precio recibido, guarda el precio vigente de la base y calcula el total usando ese precio × 2
+
+#### Scenario: Histórico sin cantidad
+
+- **WHEN** existen `OrderItemTopping` creados antes de la columna `qty`
+- **THEN** la migración les asigna `qty = 1` y los cálculos, comandas y reportes los tratan como una unidad
+
+#### Scenario: Terminal sin selector de cantidad
+
+- **WHEN** un pedido se crea desde Mesero o la tienda
+- **THEN** cada topping seleccionado se guarda con `qty = 1` y el total conserva el comportamiento previo
+
 ### Requirement: Identificación del pedido
 
 El sistema SHALL asignar a cada pedido un identificador único, registrar la fecha y hora de creación y asignar dos secuencias: `seq`, que es un contador global único que nunca se reinicia, y `daySeq`, que comienza en 1 al inicio de cada día local (`America/La_Paz`) y se incrementa con cada pedido de ese día. El número visible del ticket SHALL ser `daySeq` y, solo cuando un pedido histórico no lo tenga, `seq` como respaldo. La secuencia diaria SHALL ser única por día y el sistema SHALL evitar asignar dos veces el mismo número dentro de la misma jornada.

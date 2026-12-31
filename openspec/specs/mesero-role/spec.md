@@ -69,3 +69,17 @@ El rol MESERO SHALL poder reimprimir comandas de pedidos existentes desde la col
 
 - **WHEN** el mesero toca "Reimprimir" en un pedido de la cola
 - **THEN** el sistema envía la comanda a la impresora térmica configurada
+
+### Requirement: Extras unitarios en el POS del mesero
+
+El POS del mesero SHALL mantener cada topping seleccionado con cantidad 1 por bebida (`qty = 1`) y no SHALL ofrecer controles para aumentar la cantidad de un extra. La comanda SHALL seguir mostrando el extra como `+ Nombre` y el total SHALL sumar un precio unitario por extra, conservando el comportamiento previo.
+
+#### Scenario: Mesero agrega un extra
+
+- **WHEN** el mesero activa Tapioca en una bebida
+- **THEN** el extra queda seleccionado una sola vez con `qty = 1`, suma su precio unitario al subtotal y la comanda lo muestra como `+ Tapioca`
+
+#### Scenario: Mesero envía un pedido con extra
+
+- **WHEN** el mesero envía un pedido con una bebida que tiene Tapioca
+- **THEN** el `OrderItemTopping` se guarda con `qty = 1` y el total incluye un solo precio de Tapioca

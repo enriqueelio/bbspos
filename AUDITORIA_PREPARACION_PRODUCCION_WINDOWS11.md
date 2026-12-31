@@ -1,5 +1,7 @@
 # Auditoría y preparación de producción — BBSPOS en Windows 11
 
+> **Documento histórico de la auditoría inicial (2026-12-30).** Las correcciones posteriores y las pruebas de aislamiento están en `INFORME_CORRECCIONES_PRE_DESPLIEGUE.md`; el estado y veredicto vigentes están en `INFORME_FINAL_PREPARACION_PRODUCCION.md`. Mantener este texto como línea base de hallazgos originales, no como estado operativo actual.
+
 **Fecha de la auditoría:** 2026-12-30  
 **Repositorio auditado:** `C:\Users\lelio\Documents\bbspos`  
 **Commit de referencia:** `2292b34` — `fix(cajero): conservar cantidades de extras en pedidos y comandas` (`2026-12-30 15:53:50 -0400`)  

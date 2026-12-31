@@ -5,6 +5,8 @@
 **Aplica a:** PC nueva con Windows 11, sin BBSPOS instalado.  
 **No ejecutar estas instrucciones sobre la PC de desarrollo ni sobre la base productiva actual.**
 
+> **Documento histórico de referencia (2026-12-30).** El procedimiento vigente para la instalación nueva es base limpia migrada + catálogo transferido, no restauración de la base operativa completa. Seguir `PLAN_INSTALACION_LIMPIA_CON_CATALOGO.md`, `PLAN_SEGURIDAD_TLS_WINDOWS11.md`, `PLAN_RESPALDO_Y_RECUPERACION.md`, `GUIA_OPERACION_SERVICIOS_BBSPOS_WINDOWS11.md` y `GUIA_WATCHDOG_BBSPOS_WINDOWS11.md`. Esta guía conserva detalles útiles de Windows, pero donde contradiga a esos documentos rigen los documentos nuevos.
+
 > Esta guía instala BBSPOS de forma nativa en Windows. No usa Docker ni PostgreSQL.
 > La base real se guarda en `C:\bbspos-data\bbspos.db`, separada del código.
 > Los pasos marcados **[ADMIN]** requieren una ventana de PowerShell como administrador o una ventana de UAC.

@@ -37,12 +37,17 @@ colori.txt
 flavors-icons.csv
 flavors-icons.xlsx
 
-# certificados y datos locales (no versionar)
+# certificados, claves y datos locales (no versionar)
 *.pem
+*.key
 *.p12
 *.pfx
 *.crt
 *.csr
+*.jks
+certs/
+tls/
+scripts/https-proxy/*+2*
 192.168.1.10+2*
 bubba-ca.*
 csrf*.txt

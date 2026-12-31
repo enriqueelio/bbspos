@@ -27,6 +27,9 @@
     "icons:assign": "tsx scripts/assign-user-icons.ts",
     "menu-day-cleanup": "tsx scripts/menu-day-cleanup-worker.ts",
     "telegram-alert": "tsx scripts/telegram-alert-worker.ts",
+    "catalog:export": "node scripts/export-catalog.mjs",
+    "catalog:import": "node scripts/import-catalog.mjs",
+    "verify:catalog-transfer": "node scripts/verify-catalog-transfer.mjs",
     "rename-toppings": "tsx scripts/rename-toppings.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src prisma scripts --ext .ts"

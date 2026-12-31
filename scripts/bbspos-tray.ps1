@@ -25,7 +25,12 @@ $script:ModeFile = Join-Path $script:StateDir "tray-mode.txt"
 $script:IcoPath = Join-Path $script:BaseDir "bbspos-tray.ico"
 $script:Launcher = Join-Path $script:BaseDir "start-server.mjs"
 $script:Stopper = Join-Path $script:BaseDir "stop-servers.ps1"
+$script:Watchdog = Join-Path $script:BaseDir "watchdog.mjs"
+$script:ProdStart = Join-Path $script:BaseDir "prod-start.ps1"
+$script:RestartProd = Join-Path $script:BaseDir "restart-prod.ps1"
 $script:Vbs = Join-Path $script:BaseDir "bbspos-tray.vbs"
+$script:DataDir = if ($env:BBSPOS_DATA_DIR) { $env:BBSPOS_DATA_DIR } else { "C:\bbspos-data" }
+$script:LogDir = if ($env:BBSPOS_LOG_DIR) { $env:BBSPOS_LOG_DIR } else { Join-Path $script:DataDir "logs" }
 $script:Icons = @{}
 $script:Level = ""
 $script:LastNotified = ""
@@ -280,6 +285,30 @@ function Invoke-StopServers([string]$Name) {
     & powershell.exe @argList | Out-Null
 }
 
+function Invoke-Watchdog([string[]]$Arguments) {
+    $node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+    if (-not $node) { throw "No se encontro node.exe en el PATH." }
+    & $node $script:Watchdog @Arguments | Out-Null
+}
+
+function Start-ProdStack {
+    Start-Process -FilePath "powershell.exe" `
+        -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$script:ProdStart`"") `
+        -WindowStyle Hidden
+}
+
+function Start-RestartStack {
+    Start-Process -FilePath "powershell.exe" `
+        -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$script:RestartProd`"") `
+        -WindowStyle Hidden
+}
+
+function Read-WatchdogStatus {
+    $statusPath = Join-Path $script:DataDir "state\watchdog-status.json"
+    if (-not (Test-Path -LiteralPath $statusPath)) { return $null }
+    try { return (Get-Content -LiteralPath $statusPath -Raw | ConvertFrom-Json) } catch { return $null }
+}
+
 function Start-OneServer([string]$Name) {
     $node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
     if (-not $node) { throw "No se encontro node.exe en el PATH." }
@@ -288,21 +317,28 @@ function Start-OneServer([string]$Name) {
 }
 
 function Start-AllServers {
-    Invoke-StopServers $null
-    $missing = @()
-    foreach ($name in $script:Apps.Keys) {
-        if ($script:Mode -eq "prod" -and -not (Test-ProdBuild $name)) {
-            $missing += $script:Apps[$name].Label
-            continue
+    if ($script:Mode -eq "prod") {
+        $missing = @()
+        foreach ($name in $script:Apps.Keys) {
+            if (-not (Test-ProdBuild $name)) { $missing += $script:Apps[$name].Label }
         }
+        if ($missing.Count -gt 0) {
+            Show-Balloon "BBSPOS" ("Falta compilar para produccion: " + ($missing -join ", ") + ". Corre build-all-prod.bat.") "Warning"
+            return
+        }
+        Invoke-Watchdog @("--maintenance-off")
+        Start-ProdStack
+        return
+    }
+
+    Invoke-StopServers $null
+    try { Invoke-Watchdog @("--maintenance-off") } catch { }
+    foreach ($name in $script:Apps.Keys) {
         try {
             Start-OneServer $name
         } catch {
             Show-Balloon "BBSPOS" $_.Exception.Message "Error"
         }
-    }
-    if ($missing.Count -gt 0) {
-        Show-Balloon "BBSPOS" ("Falta compilar para produccion: " + ($missing -join ", ") + ". Corre build-all-prod.bat.") "Warning"
     }
 }
 
@@ -314,11 +350,29 @@ function Show-ConsoleStatus {
         $state = if ($on) { "activo" } else { "detenido" }
         Write-Host ("  {0,-7} puerto {1}  {2,-9} {3}" -f $app.Label, $app.Port, $state, $app.Url)
     }
+    if ($script:Mode -eq "prod") {
+        $wd = Read-WatchdogStatus
+        if ($wd) {
+            Write-Host ("  Watchdog: modo {0}" -f $wd.mode)
+            if ($wd.workers) {
+                foreach ($prop in $wd.workers.PSObject.Properties) {
+                    Write-Host ("    worker {0,-18} {1}" -f $prop.Name, $prop.Value.status)
+                }
+            }
+            if ($wd.proxy) {
+                Write-Host ("    proxy               {0}" -f $wd.proxy.status)
+            }
+        } else {
+            Write-Host "  Watchdog: sin estado"
+        }
+    }
 }
 
 function Get-LogPath([string]$Name) {
-    $suffix = if ($script:Mode -eq "prod") { "-prod" } else { "" }
-    return (Join-Path $env:TEMP ("bbspos-" + $Name + $suffix + ".log"))
+    if ($Name -eq "watchdog") { return (Join-Path $script:LogDir "watchdog.log") }
+    if ($Name -eq "proxy") { return (Join-Path $script:LogDir "proxy.log") }
+    $suffix = if ($script:Mode -eq "prod") { "" } else { "-dev" }
+    return (Join-Path $script:LogDir ("apps\" + $Name + $suffix + ".log"))
 }
 
 $script:Mode = Get-Mode
@@ -353,8 +407,13 @@ if ($Start) {
     return
 }
 if ($Restart) {
-    Invoke-StopServers $null
-    Start-AllServers
+    if ($script:Mode -eq "prod") {
+        Start-RestartStack
+    }
+    else {
+        Invoke-StopServers $null
+        Start-AllServers
+    }
     Write-Host "Servidores reiniciando."
     return
 }
@@ -375,6 +434,10 @@ function Update-Status([bool]$Notify) {
     $level = "warn"
     if ($up -eq $script:Apps.Count) { $level = "ok" }
     elseif ($up -eq 0) { $level = "down" }
+
+    $wdStatus = if ($script:Mode -eq "prod") { Read-WatchdogStatus } else { $null }
+    if ($wdStatus -and $wdStatus.mode -eq "maintenance") { $level = "warn" }
+    elseif ($wdStatus -and $wdStatus.mode -eq "safe-mode") { $level = "down" }
 
     if (-not $script:Icons.ContainsKey($level)) {
         $script:Icons[$level] = Get-StatusIcon $level
@@ -397,10 +460,18 @@ function Update-Status([bool]$Notify) {
         $script:StatusItems[$name].Text = ("{0} ({1}): {2}" -f $script:Apps[$name].Label, $script:Apps[$name].Port, $state)
     }
 
-    $header = switch ($level) {
-        "ok"    { "Estado ({0}): todo activo" -f $script:Mode }
-        "down"  { "Estado ({0}): todo detenido" -f $script:Mode }
-        default { "Estado ({0}): parcial" -f $script:Mode }
+    if ($wdStatus -and $wdStatus.mode -eq "maintenance") {
+        $header = "Estado ($($script:Mode)): modo mantenimiento"
+    }
+    elseif ($wdStatus -and $wdStatus.mode -eq "safe-mode") {
+        $header = "Estado ($($script:Mode)): MODO SEGURO"
+    }
+    else {
+        $header = switch ($level) {
+            "ok"    { "Estado ({0}): todo activo" -f $script:Mode }
+            "down"  { "Estado ({0}): todo detenido" -f $script:Mode }
+            default { "Estado ({0}): parcial" -f $script:Mode }
+        }
     }
     $script:MiHeader.Text = $header
 
@@ -474,9 +545,13 @@ $miMode = New-Object System.Windows.Forms.ToolStripMenuItem("Modo: produccion")
 [void]$script:Menu.Items.Add($miMode)
 
 $miLogs = New-Object System.Windows.Forms.ToolStripMenuItem("Ver logs")
-foreach ($name in $script:Apps.Keys) {
-    $mi = New-Object System.Windows.Forms.ToolStripMenuItem($script:Apps[$name].Label)
-    $mi.Tag = $name
+$logTargets = @()
+foreach ($name in $script:Apps.Keys) { $logTargets += @{ Key = $name; Label = $script:Apps[$name].Label } }
+$logTargets += @{ Key = "watchdog"; Label = "Watchdog" }
+$logTargets += @{ Key = "proxy"; Label = "Proxy" }
+foreach ($target in $logTargets) {
+    $mi = New-Object System.Windows.Forms.ToolStripMenuItem($target.Label)
+    $mi.Tag = $target.Key
     $mi.Add_Click({
         $path = Get-LogPath $this.Tag
         if (Test-Path -LiteralPath $path) {
@@ -487,6 +562,20 @@ foreach ($name in $script:Apps.Keys) {
     })
     [void]$miLogs.DropDownItems.Add($mi)
 }
+[void]$miLogs.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$miLogFolder = New-Object System.Windows.Forms.ToolStripMenuItem("Abrir carpeta de logs")
+$miLogFolder.Add_Click({
+    if (Test-Path -LiteralPath $script:LogDir) { Start-Process "explorer.exe" -ArgumentList ('"' + $script:LogDir + '"') }
+    else { Show-Balloon "BBSPOS" ("No existe la carpeta de logs: " + $script:LogDir) "Warning" }
+})
+[void]$miLogs.DropDownItems.Add($miLogFolder)
+$miWorkerFolder = New-Object System.Windows.Forms.ToolStripMenuItem("Abrir carpeta de workers")
+$miWorkerFolder.Add_Click({
+    $workersDir = Join-Path $script:LogDir "workers"
+    if (Test-Path -LiteralPath $workersDir) { Start-Process "explorer.exe" -ArgumentList ('"' + $workersDir + '"') }
+    else { Show-Balloon "BBSPOS" ("No existe la carpeta de workers: " + $workersDir) "Warning" }
+})
+[void]$miLogs.DropDownItems.Add($miWorkerFolder)
 [void]$script:Menu.Items.Add($miLogs)
 [void]$script:Menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
@@ -515,7 +604,7 @@ $miStop.Add_Click({
     try {
         Invoke-StopServers $null
         Update-Status $false
-        Show-Balloon "BBSPOS" "Servidores detenidos." "Info"
+        Show-Balloon "BBSPOS" "Servicios detenidos (modo mantenimiento)." "Info"
     } catch {
         Show-Balloon "BBSPOS" $_.Exception.Message "Error"
     }
@@ -524,8 +613,13 @@ $miStop.Add_Click({
 $miRestart.Add_Click({
     try {
         $script:Tray.Text = "BBSPOS: reiniciando servidores..."
-        Invoke-StopServers $null
-        Start-AllServers
+        if ($script:Mode -eq "prod") {
+            Start-RestartStack
+        }
+        else {
+            Invoke-StopServers $null
+            Start-AllServers
+        }
         Show-Balloon "BBSPOS" "Reiniciando servidores..." "Info"
     } catch {
         Show-Balloon "BBSPOS" $_.Exception.Message "Error"

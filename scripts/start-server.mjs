@@ -5,6 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveRuntimePaths } from "./lib/bbspos-paths.mjs";
 
 const APPS = {
   store: { filter: "@bbspos/store", port: 3000 },
@@ -40,13 +41,16 @@ if (mode !== "dev" && mode !== "prod") {
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(scriptDir, "..");
 const info = APPS[app];
+const runtimePaths = resolveRuntimePaths();
 const stateDir = path.join(process.env.LOCALAPPDATA || os.homedir(), "bbspos");
 const startFile = path.join(stateDir, `${app}.start.json`);
-const logFile = path.join(os.tmpdir(), `bbspos-${app}${mode === "prod" ? "-prod" : ""}.log`);
+const logDir = path.join(runtimePaths.logDir, "apps");
+const logFile = path.join(logDir, `${app}${mode === "prod" ? "" : "-dev"}.log`);
 const hiddenLauncher = path.join(scriptDir, "start-server-hidden.vbs");
 const wscript = path.join(process.env.WINDIR || "C:\\Windows", "System32", "wscript.exe");
 
 fs.mkdirSync(stateDir, { recursive: true });
+fs.mkdirSync(logDir, { recursive: true });
 
 if (!fs.existsSync(hiddenLauncher)) {
   console.error(`[start-server] falta ${hiddenLauncher}.`);
@@ -89,7 +93,7 @@ if (await portInUse(info.port)) {
 
 fs.appendFileSync(logFile, `\n=== ${new Date().toISOString()} :: ${app} (${mode}) ===\n`);
 
-const child = spawn(wscript, ["//nologo", hiddenLauncher, app, mode], {
+const child = spawn(wscript, ["//nologo", hiddenLauncher, app, mode, logFile], {
   cwd: root,
   detached: true,
   windowsHide: true,

@@ -3,33 +3,22 @@ param()
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-$envFile = Join-Path $root "packages\db\prisma\.env"
+$node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+if (-not $node) { throw "No se encontro node.exe en el PATH." }
+$backupScript = Join-Path $root "packages\db\scripts\backup-db.mjs"
 
-$line = Get-Content -LiteralPath $envFile |
-    Where-Object { $_ -match '^\s*DATABASE_URL\s*=' } |
-    Select-Object -First 1
-if (-not $line) { throw "Falta DATABASE_URL en $envFile" }
-$dbUrl = ($line -split "=", 2)[1].Trim().Trim('"')
-if (-not $dbUrl.StartsWith("file:")) { throw "DATABASE_URL no es SQLite: $dbUrl" }
-$dbPath = $dbUrl.Substring(5).Replace("/", "\")
-if (-not [System.IO.Path]::IsPathRooted($dbPath)) {
-    $dbPath = Join-Path (Join-Path $root "packages\db\prisma") $dbPath
-}
-$dbPath = [System.IO.Path]::GetFullPath($dbPath)
-
+$info = (& $node $backupScript --print-config | Out-String) | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0 -or -not $info) { throw "No se pudo resolver la configuracion de respaldo." }
+$dbPath = [string]$info.dbPath
 $dataDir = Split-Path -Parent $dbPath
-$backupDir = if ($env:BBSPOS_BACKUP_DIR) {
-    [System.IO.Path]::GetFullPath($env:BBSPOS_BACKUP_DIR)
-} else {
-    Join-Path $dataDir "backups"
-}
+$backupDir = [string]$info.config.dir
 $requestPath = Join-Path $dataDir "restore-request.json"
 
 if (-not (Test-Path -LiteralPath $requestPath)) {
     exit 0
 }
 
-$request = Get-Content -LiteralPath $requestPath -Raw | ConvertFrom-Json
+$request = Get-Content -LiteralPath $requestPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $name = [string]$request.name
 if ($name -notmatch '^bbspos-\d{8}-\d{6}\.db$') {
     Write-Warning "[pending-restore] solicitud invalida; se ignora."
@@ -53,10 +42,14 @@ if (-not (Test-Path -LiteralPath $backupPath)) {
 
 Write-Host "[pending-restore] aplicando $name..."
 try {
-    & "$PSScriptRoot\restore-db.ps1" -Backup $backupPath
+    & "$PSScriptRoot\restore-db.ps1" -Backup $backupPath -Force
+    if ($LASTEXITCODE -ne 0) { throw "restore-db.ps1 salio con codigo $LASTEXITCODE" }
 }
 catch {
-    Move-Item -LiteralPath $requestPath -Destination "$requestPath.failed" -Force
+    Move-Item -LiteralPath $requestPath -Destination "$requestPath.failed" -Force -ErrorAction SilentlyContinue
     throw
+}
+if (Test-Path -LiteralPath $requestPath) {
+    Remove-Item -LiteralPath $requestPath -Force -ErrorAction SilentlyContinue
 }
 Write-Host "[pending-restore] restauracion aplicada."

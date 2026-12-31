@@ -25,10 +25,18 @@ End Select
 
 If mode = "prod" Then
     scriptName = "start"
-    logPath = fso.BuildPath(shell.ExpandEnvironmentStrings("%TEMP%"), "bbspos-" & app & "-prod.log")
 Else
     scriptName = "dev"
-    logPath = fso.BuildPath(shell.ExpandEnvironmentStrings("%TEMP%"), "bbspos-" & app & ".log")
+End If
+
+If WScript.Arguments.Count >= 3 And Len(WScript.Arguments(2)) > 0 Then
+    logPath = WScript.Arguments(2)
+Else
+    If mode = "prod" Then
+        logPath = fso.BuildPath(shell.ExpandEnvironmentStrings("%TEMP%"), "bbspos-" & app & "-prod.log")
+    Else
+        logPath = fso.BuildPath(shell.ExpandEnvironmentStrings("%TEMP%"), "bbspos-" & app & ".log")
+    End If
 End If
 
 shell.CurrentDirectory = root

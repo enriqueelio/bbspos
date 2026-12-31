@@ -1,15 +1,5 @@
-// Worker de cierre de caja: envía el reporte del día a Telegram cuando el
-// reloj local supera DAILY_REPORT_HOUR (default 23:20). Corre en segundo plano
-// dentro del contenedor (docker-entrypoint.sh). Toda la lógica vive en
-// @bbspos/db/src/daily-report.ts (misma fuente que los botones manuales).
-//
-// Uso:
-//   tsx daily-report-worker.ts                    -> bucle del servicio
-//   tsx daily-report-worker.ts --date=2026-08-26  -> envía ese día y sale
-//   tsx daily-report-worker.ts --dry-run=2026-08-26 -> imprime el mensaje sin enviar
-//
-// Env: TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (requeridos), DAILY_REPORT_HOUR,
-//      TIME_ZONE (default America/La_Paz).
+import "../src/worker-bootstrap";
+import { runWorker } from "../src/worker-runtime";
 import {
   buildReportMessage,
   collectReportStats,
@@ -39,18 +29,19 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Servicio: revisa cada minuto. El propio envío lleva su marca anti-duplicado.
   const cutoff = process.env.DAILY_REPORT_HOUR || "23:20";
-  const tick = async (): Promise<void> => {
-    const target = targetReportDate(new Date(), cutoff);
-    const res = await sendDailyReportToTelegram(target);
-    if (!res.ok) {
-      console.error(`[daily-report] Fallo para ${target}: ${res.message}`);
-    }
-  };
-  await tick();
-  setInterval(tick, LOOP_MS);
   console.log(`[daily-report] Activo. Hora de cierre ${cutoff}.`);
+  process.exitCode = await runWorker({
+    name: "daily-report",
+    intervalMs: LOOP_MS,
+    tick: async () => {
+      const target = targetReportDate(new Date(), cutoff);
+      const res = await sendDailyReportToTelegram(target);
+      if (!res.ok) {
+        throw new Error(`Fallo para ${target}: ${res.message}`);
+      }
+    },
+  });
 }
 
 main().catch((err) => {

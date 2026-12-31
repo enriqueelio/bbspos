@@ -21,25 +21,31 @@ $apps = @(
     @{ Name = "mesero"; Port = [int]$cfg.http.mesero; Https = [int]$cfg.https.mesero }
 )
 
-function Test-Port([int]$Port, [int]$TimeoutMs = 800) {
-    $client = New-Object System.Net.Sockets.TcpClient
-    try {
-        $iar = $client.BeginConnect("127.0.0.1", $Port, $null, $null)
-        if (-not $iar.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
-        $client.EndConnect($iar)
-        return $true
+$dataDir = if ($env:BBSPOS_DATA_DIR) { $env:BBSPOS_DATA_DIR } else { "C:\bbspos-data" }
+$logDir = if ($env:BBSPOS_LOG_DIR) { $env:BBSPOS_LOG_DIR } else { Join-Path $dataDir "logs" }
+$watchdog = Join-Path $PSScriptRoot "watchdog.mjs"
+$node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+if (-not $node) { throw "No se encontro node.exe en el PATH." }
+
+function Invoke-Watchdog {
+    param([string[]]$Arguments)
+    & $node $watchdog @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "watchdog fallo con codigo $LASTEXITCODE ($($Arguments -join ' ')). Revisa $(Join-Path $logDir 'watchdog.log')."
     }
-    catch { return $false }
-    finally { $client.Close() }
 }
 
-function Wait-Port([int]$Port, [int]$Seconds = 45) {
-    $deadline = (Get-Date).AddSeconds($Seconds)
-    while ((Get-Date) -lt $deadline) {
-        if (Test-Port $Port) { return $true }
-        Start-Sleep -Milliseconds 500
+function Test-Http([string]$Url) {
+    try {
+        $resp = Invoke-WebRequest -Uri $Url -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
+        return $resp.StatusCode
     }
-    return $false
+    catch {
+        if ($_.Exception.Response) {
+            try { return [int]$_.Exception.Response.StatusCode } catch { }
+        }
+        return $null
+    }
 }
 
 if ($Build) {
@@ -62,44 +68,44 @@ if (Test-Path -LiteralPath $pendingRestore) {
     & $pendingRestore
 }
 
-if (-not $SkipProxy) {
-    if (Test-Port ([int]$cfg.https.store)) {
-        Write-Host "[prod-start] proxy HTTPS ya estaba activo."
-    }
-    else {
-        Write-Host "[prod-start] iniciando proxy HTTPS..."
-        $out = Join-Path $env:TEMP "bbspos-proxy-prod.log"
-        $err = Join-Path $env:TEMP "bbspos-proxy-prod.err.log"
-        Start-Process -FilePath "node" `
-            -ArgumentList @("`"$root\scripts\https-proxy\proxy.mjs`"") `
-            -WorkingDirectory $root `
-            -WindowStyle Hidden `
-            -RedirectStandardOutput $out `
-            -RedirectStandardError $err | Out-Null
-    }
+if ($SkipProxy) {
+    $env:BBSPOS_WATCHDOG_SKIP_PROXY = "1"
+    Write-Host "[prod-start] -SkipProxy: el proxy HTTPS no se inicia en este arranque."
+}
+else {
+    Remove-Item Env:\BBSPOS_WATCHDOG_SKIP_PROXY -ErrorAction SilentlyContinue
 }
 
-foreach ($app in $apps) {
-    $url = "https://${hostIp}:$($app.Https)"
-    Write-Host "[prod-start] iniciando $($app.Name) en $($app.Port) ($url)..."
-    & cmd.exe /c "`"$root\scripts\_prod-launch.bat`" $($app.Name) @bbspos/$($app.Name) $($app.Port) $url"
-    if ($LASTEXITCODE -ne 0) { throw "No se pudo iniciar $($app.Name)." }
+Write-Host "[prod-start] activando arranque controlado por watchdog..."
+Invoke-Watchdog @("--maintenance-off")
+Invoke-Watchdog @("--daemon")
+
+Write-Host "[prod-start] esperando apps, proxy y workers..."
+& $node $watchdog --wait-ready --timeout=120
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[prod-start] ERROR: los servicios no quedaron listos."
+    Write-Host "[prod-start] Revisa $(Join-Path $logDir 'watchdog.log'), $(Join-Path $logDir 'apps'), $(Join-Path $logDir 'workers') y proxy.log."
+    exit 1
 }
 
 $failed = @()
-
 foreach ($app in $apps) {
-    if (Wait-Port $app.Port 45) {
-        Write-Host "[prod-start] OK $($app.Name) escucha en HTTP $($app.Port)."
+    $code = Test-Http "http://127.0.0.1:$($app.Port)/"
+    if ($code -and $code -lt 500) {
+        Write-Host "[prod-start] OK $($app.Name) responde HTTP $code en $($app.Port)."
     }
     else {
         $failed += "$($app.Name):$($app.Port)"
-        Write-Host "[prod-start] ERROR $($app.Name) no escucha en HTTP $($app.Port)."
+        Write-Host "[prod-start] ERROR $($app.Name) no responde en HTTP $($app.Port)."
     }
 }
 
 if (-not $SkipProxy) {
-    if (Wait-Port ([int]$cfg.https.store) 20) {
+    $proxyOk = $false
+    if (Test-Path -LiteralPath $cfgPath) {
+        $proxyOk = [bool](Get-NetTCPConnection -LocalPort ([int]$cfg.https.store) -State Listen -ErrorAction SilentlyContinue)
+    }
+    if ($proxyOk) {
         Write-Host "[prod-start] OK proxy HTTPS en $($cfg.https.store)-$($cfg.https.mesero)."
     }
     else {
@@ -108,29 +114,9 @@ if (-not $SkipProxy) {
     }
 }
 
-foreach ($app in $apps) {
-    try {
-        $resp = Invoke-WebRequest -Uri "http://127.0.0.1:$($app.Port)/" -UseBasicParsing -TimeoutSec 10 -ErrorAction Stop
-        Write-Host "[prod-start] $($app.Name) responde HTTP $($resp.StatusCode)."
-    }
-    catch {
-        $code = $null
-        if ($_.Exception.Response) {
-            try { $code = [int]$_.Exception.Response.StatusCode } catch { }
-        }
-        if ($code -and $code -lt 500) {
-            Write-Host "[prod-start] $($app.Name) responde HTTP $code."
-        }
-        else {
-            $failed += "$($app.Name):http"
-            Write-Host "[prod-start] ERROR $($app.Name) no responde en HTTP $($app.Port)."
-        }
-    }
-}
-
 if ($failed.Count -gt 0) {
     Write-Host "[prod-start] Fallos: $($failed -join ', ')"
-    Write-Host "[prod-start] Revisa $env:TEMP\bbspos-<app>-prod.log y bbspos-proxy-prod.log / .err.log"
+    Write-Host "[prod-start] Revisa $(Join-Path $logDir 'watchdog.log') y los logs en $logDir."
     exit 1
 }
 
@@ -139,4 +125,6 @@ Write-Host "[prod-start] Todo arriba:"
 foreach ($app in $apps) {
     Write-Host ("  {0,-7} https://{1}:{2}" -f $app.Name, $hostIp, $app.Https)
 }
+Write-Host "[prod-start] Logs: $logDir"
+Write-Host "[prod-start] Estado: node scripts\watchdog.mjs --status"
 exit 0

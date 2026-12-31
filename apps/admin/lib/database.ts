@@ -65,9 +65,26 @@ export function getDataPaths(): DataPaths {
   if (raw.startsWith("//")) raw = raw.slice(2);
   const dbPath = path.resolve(raw);
   const dataDir = path.dirname(dbPath);
+  let configuredBackupDir: string | null = null;
+  const configDir = process.env.BBSPOS_CONFIG_DIR?.trim()
+    ? path.resolve(process.env.BBSPOS_CONFIG_DIR)
+    : path.join(dataDir, "config");
+  const configPath = process.env.BBSPOS_BACKUP_CONFIG?.trim()
+    ? path.resolve(process.env.BBSPOS_BACKUP_CONFIG)
+    : path.join(configDir, "backup.json");
+  try {
+    const raw = JSON.parse(
+      fs.readFileSync(configPath, "utf8").replace(/^\uFEFF/, ""),
+    ) as { dir?: unknown };
+    if (typeof raw.dir === "string" && path.isAbsolute(raw.dir)) {
+      configuredBackupDir = path.resolve(raw.dir);
+    }
+  } catch {
+    configuredBackupDir = null;
+  }
   const backupDir = process.env.BBSPOS_BACKUP_DIR
     ? path.resolve(process.env.BBSPOS_BACKUP_DIR)
-    : path.join(dataDir, "backups");
+    : (configuredBackupDir ?? path.join(dataDir, "backups"));
   return {
     root: findRoot(),
     dbPath,

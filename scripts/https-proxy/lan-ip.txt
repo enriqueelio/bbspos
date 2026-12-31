@@ -1,2 +1,2 @@
-192.168.1.10
-bubba.local (hostname fijo opcional - ver INSTALL-CA.txt)
+Consultar el host/IP real en server.config.json (el instalador lo actualiza).
+bubba.local es opcional solo si se configura DNS/hosts y el SAN TLS incluye ese nombre.

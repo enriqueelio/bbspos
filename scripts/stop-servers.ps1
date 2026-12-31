@@ -16,9 +16,31 @@ $ports = @{
 
 $stateDir = Join-Path $env:LOCALAPPDATA "bbspos"
 $targets = if ($App) { @($App) } else { @("store", "admin", "cajero", "mesero") }
+$watchdog = Join-Path $PSScriptRoot "watchdog.mjs"
 
 function Write-Info([string]$Message) {
     if (-not $Quiet) { Write-Host $Message }
+}
+
+if (-not $App) {
+    $node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+    if (-not $node) {
+        if (-not $Quiet) { Write-Host "ERROR: no se encontro node.exe en el PATH." }
+        exit 1
+    }
+    & $node $watchdog --maintenance-on --reason="stop-servers manual" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        if (-not $Quiet) { Write-Host "ERROR: no se pudo activar modo mantenimiento." }
+        exit 1
+    }
+    & $node $watchdog --stop-all | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        if (-not $Quiet) { Write-Host "ERROR: no se pudieron detener los servicios." }
+        exit 1
+    }
+    Write-Info "Servicios detenidos (workers, proxy y apps). Modo mantenimiento activado."
+    if (-not $Quiet) { Write-Host "Listo." }
+    exit 0
 }
 
 function Stop-OwnedTree([int]$ProcessId) {
